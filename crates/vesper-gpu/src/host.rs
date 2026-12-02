@@ -679,6 +679,9 @@ fn sweep_now() {
     crate::pool::room(host().and_then(|h| h.video_memory()), host_pressure);
     crate::pipeline::trim_library();
     crate::shadow::let_go_idle();
+    if host_pressure {
+        crate::shadow::let_go_idle_buffers();
+    }
     crate::texture::let_go_idle();
     crate::resource::let_go_idle();
 }

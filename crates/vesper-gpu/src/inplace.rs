@@ -68,7 +68,8 @@ pub(crate) fn probe_level() -> u8 {
 /// buffers that lies in private memory committed whole is not copied: a
 /// part of the title's allocation is opened as a host heap and the window
 /// is a buffer placed over it ([`place_for`]). 2: title buffers too,
-/// except the big ones in the card's memory.
+/// except the big ones in the card's memory and private buffers smaller than
+/// one 64 KiB page, which stay as copies rather than reserving a whole page.
 ///
 /// What stage 1 covers is private memory (`XMemVirtualAlloc`'s). View
 /// memory (the page pool) is turned down here: its section is made
@@ -117,7 +118,7 @@ static PINNED: AtomicU64 = AtomicU64::new(0);
 /// then, since the start: asks turned down because the memory is a view
 /// or not private memory committed whole, because the host refused,
 /// because of [`most`]; and what was let go because its memory changed.
-static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+static STATS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
 
 /// A buffer placed over title memory, and its heap.
 pub(crate) struct Placed {
@@ -168,6 +169,10 @@ pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
         STATS[at + 1].fetch_add(len, Ordering::Relaxed);
         return Some(placed);
     }
+    if !private_fallback_allowed(window, len) {
+        STATS[8].fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
     // Private partial-commit fallback: view memory cannot be opened as Part.
     if cover(start as usize, len as usize) != Cover::None {
         STATS[4].fetch_add(1, Ordering::Relaxed);
@@ -205,6 +210,13 @@ pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
             None
         }
     }
+}
+
+/// A private placement reserves whole 64 KiB pages. Buffers smaller than one
+/// page therefore spend more working set than their bytes justify and stay as
+/// the runtime's copies. Windows keep their smaller placements.
+fn private_fallback_allowed(window: bool, len: u64) -> bool {
+    window || len >= K64 as u64
 }
 
 /// Something placed elsewhere (`crate::port`) in the same form: counted as
@@ -264,12 +276,13 @@ fn say() {
     let s: Vec<u64> = STATS.iter().map(|s| s.load(Ordering::Relaxed)).collect();
     tracing::info!(
         "title memory in place: {} windows {} MB, {} title buffers {} MB (no copy, no refresh, no copy-back); turned down: {} view memory or not private memory committed whole, \
-         {} refused by the host, {} over VESPER_INPLACE_MB; {} let go because their memory changed",
+         {} too small for a private part, {} refused by the host, {} over VESPER_INPLACE_MB; {} let go because their memory changed",
         s[0],
         s[1] >> 20,
         s[2],
         s[3] >> 20,
         s[4],
+        s[8],
         s[5],
         s[6],
         s[7]
@@ -1494,6 +1507,14 @@ pub(crate) mod tests {
             assert!(!private_whole(base as usize, 2 * K64), "a guarded page");
             mem::VirtualFree(base.cast(), 0, mem::MEM_RELEASE);
         }
+    }
+
+    #[test]
+    fn private_buffers_smaller_than_a_page_stay_as_copies() {
+        assert!(private_fallback_allowed(true, 1));
+        assert!(!private_fallback_allowed(false, K64 as u64 - 1));
+        assert!(private_fallback_allowed(false, K64 as u64));
+        assert!(private_fallback_allowed(false, 2 * K64 as u64));
     }
 
     pub(crate) fn warp() -> Option<ID3D12Device> {

@@ -27,6 +27,7 @@ use windows_sys::Win32::System::ProcessStatus::{
     K32GetPerformanceInfo, K32GetProcessMemoryInfo, PERFORMANCE_INFORMATION,
     PROCESS_MEMORY_COUNTERS,
 };
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::core::BOOL;
 
@@ -510,6 +511,79 @@ impl Section {
         }
         true
     }
+
+    /// Lets resident pages that no title view shows go from the process working
+    /// set. The section's own view keeps their bytes, so a later title mapping
+    /// faults them back in when needed.
+    fn trim_unshown(self: &Arc<Self>, index: usize, n: usize, force: bool) -> usize {
+        if n == 0 || (!force && !trim_under_pressure()) {
+            return 0;
+        }
+        let Some(&base) = self.window.get() else {
+            return 0;
+        };
+        if base == 0 {
+            return 0;
+        }
+        let end = (index + n).min(self.pages);
+        let long = (SHOWN_LONG_COUNT.load(Ordering::Acquire) > 0)
+            .then(|| SHOWN_LONG.read().unwrap_or_else(|e| e.into_inner()));
+        let long = long.as_deref().map(Vec::as_slice);
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for page in index..end {
+            let slice = Slice {
+                section: self.clone(),
+                index: page,
+            };
+            let mut shown = false;
+            shown_at_each(&slice, long, |_| shown = true);
+            if shown {
+                continue;
+            }
+            match runs.last_mut() {
+                Some((start, pages)) if *start + *pages == page => *pages += 1,
+                _ => runs.push((page, 1)),
+            }
+        }
+        let mut trimmed = 0;
+        for (start, pages) in runs {
+            // SAFETY: the addresses lie in the section's own mapped view. An
+            // unlocked page keeps its contents; the title's next use faults it
+            // back in, as for a mapped file.
+            unsafe {
+                windows_sys::Win32::System::Memory::VirtualUnlock(
+                    (base + start * PAGE) as *const c_void,
+                    pages * PAGE,
+                )
+            };
+            trimmed += pages;
+        }
+        if trimmed > 0 {
+            tracing::debug!(
+                pages = trimmed,
+                "section pages beyond the title views left the working set"
+            );
+        }
+        trimmed
+    }
+}
+
+/// A physical-memory floor for trimming section pages. The switch is on by
+/// default; `VESPER_SECTION_TRIM=0` restores the previous residency behaviour.
+fn trim_under_pressure() -> bool {
+    static ENABLED: LazyLock<bool> = LazyLock::new(|| {
+        std::env::var_os("VESPER_SECTION_TRIM").is_none_or(|value| value != "0")
+    });
+    if !*ENABLED {
+        return false;
+    }
+    let mut status = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `status` is the correctly sized structure the API fills.
+    (unsafe { GlobalMemoryStatusEx(&mut status) != 0 })
+        && status.ullAvailPhys <= vesper_gpu::live_controls::pressure_free_mb() * MIB as u64
 }
 
 // SAFETY: a section handle may be used from any thread.
@@ -2886,6 +2960,9 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) {
         let Some((size, slice)) = physical.views.remove(&at) else {
             continue;
         };
+        let trim_index = slice.index + (at.max(base) - at) / PAGE;
+        let trim_pages = ((at + size).min(end) - at.max(base)) / PAGE;
+        let trim_section = slice.section.clone();
         shown_forget(at, size, &slice);
         if at < base || at + size > end {
             // Parts of it stay, and are mapped again below.
@@ -2915,6 +2992,9 @@ fn unmap(physical: &mut Physical, base: usize, len: usize) {
         }
         if !kept_ok {
             physical.clear_holes_overlapping(at, size);
+        }
+        if kept_ok {
+            trim_section.trim_unshown(trim_index, trim_pages, false);
         }
     }
 }
@@ -3321,6 +3401,32 @@ mod tests {
         assert_eq!(XMemMapPhysicalPages(b, 1, std::ptr::null()), b);
         assert_eq!(XMemFreePhysicalPages(3, pages.as_ptr()), 1);
         assert_eq!(XMemIsToolsMemAvailable(), 0);
+    }
+
+    #[test]
+    fn trimming_unshown_section_pages_keeps_their_bytes() {
+        let pages = allocate(2);
+        let pattern = [0x5a; 2 * PAGE];
+        assert!(write_physical(&pages, 0, &pattern));
+        let section = page_get(pages[0]).expect("allocated page").section;
+        assert!(section.window.get().is_some_and(|&base| base != 0));
+
+        section.trim_unshown(0, 2, true);
+
+        let at = XMemVirtualAlloc(
+            std::ptr::null_mut(),
+            2 * PAGE,
+            MEM_RESERVE | PAGES_64K,
+            0,
+            PAGE_READWRITE,
+        );
+        assert!(!at.is_null());
+        assert_eq!(XMemMapPhysicalPages(at, 2, pages.as_ptr()), at);
+        // SAFETY: the reservation now maps both committed section pages.
+        let bytes = unsafe { std::slice::from_raw_parts(at.cast::<u8>(), 2 * PAGE) };
+        assert_eq!(bytes, pattern);
+        assert_eq!(XMemMapPhysicalPages(at, 2, std::ptr::null()), at);
+        assert_eq!(XMemFreePhysicalPages(2, pages.as_ptr()), 1);
     }
 
     /// A thread that reads a mapped page in place, as the GPU side reads a
