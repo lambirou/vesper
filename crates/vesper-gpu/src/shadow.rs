@@ -3937,6 +3937,38 @@ fn window_budget() -> Option<u64> {
     })
 }
 
+#[derive(Clone, Copy)]
+struct BufferCopyHold {
+    strong: usize,
+    d3d_refs: u32,
+    place: bool,
+    pending: bool,
+    card: bool,
+    used: u64,
+}
+
+/// A copy may leave only when the buffer table alone holds it, no descriptor
+/// slot references its buffer, no submission has shader writes in flight, and
+/// it is neither an in-place placement nor a carded copy.
+fn buffer_copy_may_go(copy: BufferCopyHold, now: u64, idle_ms: u64) -> bool {
+    copy.strong == 1
+        && copy.d3d_refs == 1
+        && !copy.place
+        && !copy.pending
+        && !copy.card
+        && now.saturating_sub(copy.used) >= idle_ms
+}
+
+/// `VESPER_BUFFER_IDLE_MS`: evict title-buffer copies that were not asked for
+/// in this many milliseconds while the host is under memory pressure. Unset
+/// or `0` keeps them until the title releases their buffers.
+fn buffer_idle_ms() -> Option<u64> {
+    std::env::var("VESPER_BUFFER_IDLE_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|&value| value > 0)
+}
+
 /// Oldest eligible copies to remove until their unique bytes fit `keep`.
 /// Entries are `(last-used moment, bytes, unique copy identity)`, already
 /// sorted oldest first; one copy standing under several keys counts once.
@@ -4051,6 +4083,52 @@ pub(crate) fn let_go_idle() {
         LET_GO[1].fetch_add(shadow.len, Ordering::Relaxed);
         // Nothing runs now and nothing names it: freed at once unless a
         // submission is running after all.
+        crate::host::retire(shadow);
+    }
+}
+
+/// Evicts title-buffer copies that are idle, unheld and safe to rebuild. This
+/// runs only under host pressure (`Host::sweep`) and only when
+/// `VESPER_BUFFER_IDLE_MS` asks for it.
+pub(crate) fn let_go_idle_buffers() {
+    let Some(idle_ms) = buffer_idle_ms() else {
+        return;
+    };
+    let now = crate::host::moment();
+    let gone: Vec<Arc<Shadow>> = {
+        let mut map = BUFFERS.write().unwrap_or_else(|e| e.into_inner());
+        let mut gone = Vec::new();
+        for (key, entry) in map.iter_mut() {
+            let Some(shadow) = entry.shadow.as_ref() else {
+                continue;
+            };
+            let may_go = buffer_copy_may_go(
+                BufferCopyHold {
+                    strong: Arc::strong_count(shadow),
+                    d3d_refs: crate::host::references(&shadow.buffer),
+                    place: shadow.place.is_some(),
+                    pending: shadow.has_pending.load(Ordering::Relaxed),
+                    card: shadow.card.is_some(),
+                    used: shadow.used.load(Ordering::Relaxed),
+                },
+                now,
+                idle_ms,
+            );
+            if may_go && let Some(shadow) = entry.shadow.take() {
+                changed_over(key.0, entry.end);
+                gone.push(shadow);
+            }
+        }
+        gone
+    };
+    if !gone.is_empty() {
+        crate::descriptor::host::bump_list_views_gen();
+        let (went, bytes) = (gone.len(), gone.iter().map(|s| s.len).sum::<u64>());
+        crate::host::trail(|| {
+            format!("sweep: {went} idle title-buffer copies let go ({} KiB), held by no list and no slot", bytes >> 10)
+        });
+    }
+    for shadow in gone {
         crate::host::retire(shadow);
     }
 }
@@ -7839,8 +7917,8 @@ pub(crate) fn exact_line(frames: f64) {
 #[cfg(test)]
 mod window_tests {
     use super::{
-        WINDOW, bar_line, cover, default_card_limits_mb, grid, holder, longest_tail, resolve_card_limits,
-        tail_of, window_of, window_victims,
+        BufferCopyHold, WINDOW, bar_line, buffer_copy_may_go, cover, default_card_limits_mb, grid, holder,
+        longest_tail, resolve_card_limits, tail_of, window_of, window_victims,
     };
 
     #[test]
@@ -7883,6 +7961,26 @@ mod window_tests {
         // Partial pinned headroom leaves only `keep - pinned` worth of idle entries.
         let partial_pinned = 300 * M;
         assert_eq!(window_victims(&entries, keep.saturating_sub(partial_pinned)), vec![0, 1]);
+    }
+
+    #[test]
+    fn buffer_copies_leave_only_when_idle_and_unheld() {
+        let now = 100_000;
+        let hold = |strong, d3d_refs, place, pending, card, used| BufferCopyHold {
+            strong,
+            d3d_refs,
+            place,
+            pending,
+            card,
+            used,
+        };
+        assert!(buffer_copy_may_go(hold(1, 1, false, false, false, 90_000), now, 5_000));
+        assert!(!buffer_copy_may_go(hold(2, 1, false, false, false, 90_000), now, 5_000));
+        assert!(!buffer_copy_may_go(hold(1, 2, false, false, false, 90_000), now, 5_000));
+        assert!(!buffer_copy_may_go(hold(1, 1, true, false, false, 90_000), now, 5_000));
+        assert!(!buffer_copy_may_go(hold(1, 1, false, true, false, 90_000), now, 5_000));
+        assert!(!buffer_copy_may_go(hold(1, 1, false, false, true, 90_000), now, 5_000));
+        assert!(!buffer_copy_may_go(hold(1, 1, false, false, false, 98_000), now, 5_000));
     }
 
     #[test]
