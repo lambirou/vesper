@@ -240,7 +240,9 @@ fn target_toggle_states(tab: MenuTab) -> [f32; MAX_ROWS] {
             out[3] = f(crate::live_controls::mouse_invert_y());
             out[4] = f(crate::draw::live_indirect_clamp());
         }
-        MenuTab::Overlay => {}
+        MenuTab::Overlay => {
+            out[5] = f(super::super::telemetry::stream_diag_enabled());
+        }
     }
     out
 }
@@ -299,7 +301,7 @@ impl MenuState {
 
     fn rows_in_tab(&self) -> usize {
         match self.tab {
-            MenuTab::Overlay => 6,
+            MenuTab::Overlay => 7,
             MenuTab::Lighting => 7,
             MenuTab::Pacing => 6,
             MenuTab::Lab => 7,
@@ -476,7 +478,14 @@ impl MenuState {
                 let idx = order.iter().position(|&s| s == hud.scale).unwrap_or(0) as i32;
                 hud.scale = order[((idx + dir).rem_euclid(3)) as usize];
             }
-            (MenuTab::Overlay, 5) => *hud = HudSettings::default(),
+            (MenuTab::Overlay, 5) => {
+                let cur = super::super::telemetry::stream_diag_enabled();
+                super::super::telemetry::set_stream_diag_enabled(!cur);
+            }
+            (MenuTab::Overlay, 6) => {
+                *hud = HudSettings::default();
+                super::super::telemetry::set_stream_diag_enabled(false);
+            }
 
             (MenuTab::Lighting, 0) => {
                 let cur = crate::ambient::live_state().enabled;
@@ -540,6 +549,7 @@ impl MenuState {
             }
             (MenuTab::Lab, 6) => {
                 *hud = HudSettings::default();
+                super::super::telemetry::set_stream_diag_enabled(false);
                 crate::ambient::reset_live();
                 crate::live_controls::reset_defaults();
             }
@@ -594,9 +604,16 @@ impl MenuState {
                     self.focus_row = 4;
                     return true;
                 }
-                if reset_btn_rect(row_y(5)).contains(lx, ly) {
-                    *hud = HudSettings::default();
+                if toggle_rect(row_y(5)).contains(lx, ly) {
+                    let cur = super::super::telemetry::stream_diag_enabled();
+                    super::super::telemetry::set_stream_diag_enabled(!cur);
                     self.focus_row = 5;
+                    return true;
+                }
+                if reset_btn_rect(row_y(6)).contains(lx, ly) {
+                    *hud = HudSettings::default();
+                    super::super::telemetry::set_stream_diag_enabled(false);
+                    self.focus_row = 6;
                     return true;
                 }
             }
@@ -732,6 +749,7 @@ impl MenuState {
                 }
                 if reset_btn_rect(row_y(6)).contains(lx, ly) {
                     *hud = HudSettings::default();
+                    super::super::telemetry::set_stream_diag_enabled(false);
                     crate::ambient::reset_live();
                     crate::live_controls::reset_defaults();
                     self.focus_row = 6;
@@ -1102,8 +1120,17 @@ pub(super) fn paint_menu(menu: &MenuState, hud: &HudSettings, snap: Option<&Snap
             };
             draw_segmented(&mut c, row_y(4), &["Auto", "1x", "2x"], scale_idx, menu.anim.seg_pos[4], menu.hover_pt);
 
-            draw_row_text(&mut c, 5, menu.focus_row == 5, "Defaults", "Restore clean HUD configuration");
-            draw_action_button(&mut c, row_y(5), "Reset Overlay Defaults", menu.hover_pt);
+            draw_row_text(
+                &mut c,
+                5,
+                menu.focus_row == 5,
+                "Streaming Feed",
+                "Live DirectStorage archives & texture queue",
+            );
+            draw_toggle(&mut c, row_y(5), menu.anim.toggle_t[5], menu.hover_pt);
+
+            draw_row_text(&mut c, 6, menu.focus_row == 6, "Defaults", "Restore clean HUD configuration");
+            draw_action_button(&mut c, row_y(6), "Reset Overlay Defaults", menu.hover_pt);
         }
         MenuTab::Lighting => {
             let st = crate::ambient::live_state();

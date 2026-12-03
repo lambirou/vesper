@@ -48,6 +48,10 @@ const BENCH_CARD_W: u32 = 568;
 const BENCH_CARD_H: u32 = 200;
 const PLAY_LOAD_W: u32 = 620;
 const PLAY_LOAD_H: u32 = 264;
+const PLAY_CORNER_W: u32 = 412;
+const PLAY_CORNER_H: u32 = 128;
+const STREAM_DIAG_W: u32 = 412;
+const STREAM_DIAG_H: u32 = 204;
 
 // Canonical Vesper Launcher Root Design Language — Carbon-Graphite + Studio Crimson (sRGB).
 pub(super) const WELL_BG: [u8; 3] = [8, 9, 11];
@@ -696,22 +700,21 @@ struct PlayLoadView<'a> {
     shimmer_phase: f32,
 }
 
-fn paint_play_loading(v: &PlayLoadView<'_>) -> Canvas {
-    let mut c = Canvas::new(PLAY_LOAD_W, PLAY_LOAD_H, WELL_BG);
-    c.draw_graphite_shell(PLAY_LOAD_W, PLAY_LOAD_H, 10.0, SURFACE, BORDER);
+fn fmt_bytes_short(bytes: u64) -> String {
+    if bytes >= (1u64 << 30) {
+        format!("{:.2} GiB", gib(bytes))
+    } else if bytes >= (1u64 << 20) {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= (1u64 << 10) {
+        format!("{} KiB", bytes >> 10)
+    } else {
+        format!("{bytes} B")
+    }
+}
 
-    draw_hud_header(
-        &mut c,
-        PLAY_LOAD_W,
-        44,
-        22,
-        "STREAMING",
-        CRIMSON,
-        v.shimmer_phase * 3.0,
-        "~ Menu · F3 Peek",
-    );
-
-    let s = v.snap;
+fn play_load_phase_and_progress(
+    s: &super::telemetry::LoadingTelemetrySnapshot,
+) -> (&'static str, &'static str, f32, u32) {
     let total_pso = s.pipelines_loaded.saturating_add(s.pipelines_made);
     let (phase_title, phase_detail) = if total_pso < 100 && s.bytes_read < (64 << 20) {
         (
@@ -749,6 +752,27 @@ fn paint_play_loading(v: &PlayLoadView<'_>) -> Canvas {
     let io_frac = (s.bytes_read as f32 / (4.0 * 1024.0 * 1024.0 * 1024.0)).clamp(0.0, 1.0);
     let raw_frac = (pso_frac * 0.65 + early_frac * 0.25 + io_frac * 0.10).clamp(0.02, 0.99);
     let pct = (raw_frac * 100.0).round() as u32;
+    (phase_title, phase_detail, raw_frac, pct)
+}
+
+fn paint_play_loading(v: &PlayLoadView<'_>) -> Canvas {
+    let mut c = Canvas::new(PLAY_LOAD_W, PLAY_LOAD_H, WELL_BG);
+    c.draw_graphite_shell(PLAY_LOAD_W, PLAY_LOAD_H, 10.0, SURFACE, BORDER);
+
+    draw_hud_header(
+        &mut c,
+        PLAY_LOAD_W,
+        44,
+        22,
+        "STREAMING",
+        CRIMSON,
+        v.shimmer_phase * 3.0,
+        "~ Menu · F3 Peek",
+    );
+
+    let s = v.snap;
+    let total_pso = s.pipelines_loaded.saturating_add(s.pipelines_made);
+    let (phase_title, phase_detail, raw_frac, pct) = play_load_phase_and_progress(s);
 
     c.txt_mid(20.0, 68.0, Weight::SemiBold, 15, WHITE, phase_title);
     let pct_str = format!("{pct}%");
@@ -860,6 +884,246 @@ fn paint_play_loading(v: &PlayLoadView<'_>) -> Canvas {
     c.rounded_rect_stroke(px, py, pw, 20, 4.0, BORDER, 1.0);
     c.circle_aa(px as f32 + 10.0, cy_foot, 2.3, CRIMSON_SOFT, 1.0);
     c.txt_tracked_mid(px as f32 + 17.0, cy_foot, Weight::SemiBold, 9, 0.5, MUTED, pill);
+    c
+}
+
+/// Compact corner streaming widget used during boot when stock intro cutscenes
+/// and manual prompts are left visible (`PlayLoadingMode::Corner`).
+fn paint_play_loading_corner(v: &PlayLoadView<'_>) -> Canvas {
+    let mut c = Canvas::new(PLAY_CORNER_W, PLAY_CORNER_H, WELL_BG);
+    c.draw_graphite_shell(PLAY_CORNER_W, PLAY_CORNER_H, 10.0, SURFACE, BORDER);
+
+    draw_hud_header(
+        &mut c,
+        PLAY_CORNER_W,
+        32,
+        18,
+        "STREAMING",
+        CRIMSON,
+        v.shimmer_phase * 3.0,
+        "~ Menu · F3 Hide",
+    );
+
+    let s = v.snap;
+    let total_pso = s.pipelines_loaded.saturating_add(s.pipelines_made);
+    let (phase_title, _phase_detail, raw_frac, pct) = play_load_phase_and_progress(s);
+
+    c.txt_mid(14.0, 46.5, Weight::SemiBold, 12, WHITE, phase_title);
+    let pct_str = format!("{pct}%");
+    c.txt_right_tabular_mid(
+        (PLAY_CORNER_W - 14) as f32,
+        46.5,
+        Weight::Bold,
+        14,
+        CRIMSON_SOFT,
+        &pct_str,
+    );
+
+    let bar_x = 14u32;
+    let bar_y = 58u32;
+    let bar_w = PLAY_CORNER_W - 28;
+    let bar_h = 14u32;
+    c.rounded_rect_fill(bar_x, bar_y, bar_w, bar_h, 4.0, WELL_BG, 1.0);
+    c.rounded_rect_stroke(bar_x, bar_y, bar_w, bar_h, 4.0, DIVIDER, 1.0);
+    let shimmer = (v.shimmer_phase * 0.55).fract();
+    c.draw_segmented_bar(
+        bar_x + 3,
+        bar_y + 3,
+        bar_w - 6,
+        bar_h - 6,
+        44,
+        raw_frac,
+        CRIMSON,
+        TRACK,
+        Some(shimmer),
+    );
+
+    c.rect(1, 79, PLAY_CORNER_W - 2, 1, DIVIDER);
+
+    let streamed_val = fmt_bytes_short(s.bytes_read);
+    let rate_sub = if v.mb_per_sec >= 1.0 {
+        format!("{:.0} MB/s", v.mb_per_sec)
+    } else if !s.last_archive.is_empty() {
+        trunc(&s.last_archive, 13).to_owned()
+    } else {
+        format!("{} rds", fmt_commas(s.reads_done))
+    };
+    let rate_col = if v.mb_per_sec >= 100.0 { GREEN } else { MUTED };
+
+    let pso_val = fmt_commas(total_pso);
+    let pso_sub = if s.pipelines_early_target > 0 {
+        format!("{}/{}", fmt_commas(s.pipelines_early), fmt_commas(s.pipelines_early_target))
+    } else {
+        format!("{} live", fmt_commas(s.pipelines_made))
+    };
+
+    let sh_total = s.shaders_cached.saturating_add(s.shaders_translated);
+    let sh_val = fmt_commas(sh_total);
+    let (sh_sub, sh_col) = if s.shaders_translated == 0 {
+        ("100% cached".to_owned(), GREEN)
+    } else {
+        (format!("{} tr", fmt_commas(s.shaders_translated)), YELLOW)
+    };
+
+    let mem_val = if v.vram_budget_gb > 0.1 {
+        format!("{:.1}/{:.1}G", v.vram_used_gb, v.vram_budget_gb)
+    } else {
+        format!("{:.1}G", v.vram_used_gb)
+    };
+    let mem_sub = format!("{}s elapsed", s.elapsed_secs);
+
+    let cols = [
+        (14u32, "STREAMED", streamed_val, rate_sub, rate_col),
+        (118u32, "PIPELINES", pso_val, pso_sub, MUTED),
+        (216u32, "SHADERS", sh_val, sh_sub, sh_col),
+        (314u32, "VRAM", mem_val, mem_sub, MUTED),
+    ];
+    for (idx, (cx, lbl, val, sub, sub_col)) in cols.iter().enumerate() {
+        if idx > 0 {
+            c.rect(cx.saturating_sub(10), 86, 1, 34, DIVIDER);
+        }
+        c.txt_tracked_mid(*cx as f32, 91.0, Weight::SemiBold, 7, 0.7, DIM, lbl);
+        c.txt_tabular_mid(*cx as f32, 104.5, Weight::SemiBold, 11, WHITE, val);
+        c.txt_mid(*cx as f32, 117.0, Weight::Medium, 9, *sub_col, sub);
+    }
+    c
+}
+
+/// Live in-game DirectStorage & texture streaming diagnostics view model.
+struct StreamDiagView<'a> {
+    snap: &'a super::telemetry::LoadingTelemetrySnapshot,
+    archives: &'a [super::telemetry::StreamArchiveEntry],
+    mb_per_sec: f64,
+    reads_per_sec: f64,
+    tex_queued: u64,
+    tex_dropped: u64,
+    now: Instant,
+    shimmer_phase: f32,
+}
+
+fn paint_stream_diag(v: &StreamDiagView<'_>) -> Canvas {
+    let mut c = Canvas::new(STREAM_DIAG_W, STREAM_DIAG_H, WELL_BG);
+    c.draw_graphite_shell(STREAM_DIAG_W, STREAM_DIAG_H, 10.0, SURFACE, BORDER);
+
+    let active_io = v.mb_per_sec >= 0.5 || v.reads_per_sec >= 1.0 || v.tex_queued > 0;
+    let header_dot = if active_io { GREEN } else { CRIMSON };
+    draw_hud_header(
+        &mut c,
+        STREAM_DIAG_W,
+        32,
+        18,
+        "STREAMING",
+        header_dot,
+        v.shimmer_phase * 3.0,
+        "~ Overlay",
+    );
+
+    let s = v.snap;
+    let total_pso = s.pipelines_loaded.saturating_add(s.pipelines_made);
+
+    let io_val = if v.mb_per_sec >= 1.0 {
+        format!("{:.0} MB/s", v.mb_per_sec)
+    } else if v.mb_per_sec >= 0.05 {
+        format!("{:.1} MB/s", v.mb_per_sec)
+    } else {
+        "Idle".to_owned()
+    };
+    let io_sub = format!("{:.0} rds/s", v.reads_per_sec);
+    let io_col = if v.mb_per_sec >= 10.0 {
+        GREEN
+    } else if active_io {
+        WHITE
+    } else {
+        MUTED
+    };
+
+    let total_val = fmt_bytes_short(s.bytes_read);
+    let total_sub = format!("{} rds", fmt_commas(s.reads_done));
+
+    let tex_val = format!("{} qd", fmt_commas(v.tex_queued));
+    let tex_col = if v.tex_queued >= 64 {
+        ORANGE
+    } else if v.tex_queued > 0 {
+        YELLOW
+    } else {
+        GREEN
+    };
+    let tex_sub = format!("{} drop", fmt_commas(v.tex_dropped));
+    let tex_sub_col = if v.tex_dropped > 0 { ORANGE } else { MUTED };
+
+    let pso_val = fmt_commas(total_pso);
+    let pso_sub = if s.pipelines_made > 0 {
+        format!("{} live", fmt_commas(s.pipelines_made))
+    } else {
+        "100% cached".to_owned()
+    };
+    let pso_sub_col = if s.pipelines_made > 0 { YELLOW } else { GREEN };
+
+    let cols = [
+        (14u32, "LIVE I/O", io_val, io_col, io_sub, MUTED),
+        (118u32, "TOTAL I/O", total_val, WHITE, total_sub, MUTED),
+        (216u32, "TEX QUEUE", tex_val, tex_col, tex_sub, tex_sub_col),
+        (314u32, "PIPELINES", pso_val, WHITE, pso_sub, pso_sub_col),
+    ];
+    for (idx, (cx, lbl, val, val_col, sub, sub_col)) in cols.iter().enumerate() {
+        if idx > 0 {
+            c.rect(cx.saturating_sub(10), 40, 1, 34, DIVIDER);
+        }
+        c.txt_tracked_mid(*cx as f32, 45.0, Weight::SemiBold, 7, 0.7, DIM, lbl);
+        c.txt_tabular_mid(*cx as f32, 58.5, Weight::SemiBold, 11, *val_col, val);
+        c.txt_mid(*cx as f32, 71.0, Weight::Medium, 9, *sub_col, sub);
+    }
+
+    c.rect(1, 80, STREAM_DIAG_W - 2, 1, DIVIDER);
+    c.txt_tracked_mid(14.0, 93.0, Weight::SemiBold, 8, 0.7, DIM, "ACTIVE DIRECTSTORAGE ARCHIVES");
+    c.txt_right_mid(292.0, 93.0, Weight::SemiBold, 8, DIM, "LAST");
+    c.txt_right_mid((STREAM_DIAG_W - 14) as f32, 93.0, Weight::SemiBold, 8, DIM, "TOTAL");
+
+    if v.archives.is_empty() {
+        c.txt_center_mid(
+            STREAM_DIAG_W as f32 * 0.5,
+            148.0,
+            Weight::Regular,
+            10,
+            DIM,
+            "Waiting for DirectStorage asset reads...",
+        );
+    } else {
+        for (i, entry) in v.archives.iter().take(5).enumerate() {
+            let cy = 112.0 + i as f32 * 18.0;
+            let age = v.now.saturating_duration_since(entry.last_at).as_secs_f32();
+            let (dot_col, name_col, burst_col) = if age <= 1.2 {
+                (GREEN, WHITE, GREEN)
+            } else if age <= 5.0 {
+                (CRIMSON_SOFT, WHITE, MUTED)
+            } else {
+                (DIM, MUTED, DIM)
+            };
+            c.circle_aa(18.0, cy, 2.3, dot_col, 1.0);
+            c.txt_mid(
+                27.0,
+                cy,
+                if age <= 1.2 { Weight::SemiBold } else { Weight::Regular },
+                10,
+                name_col,
+                &trunc(&entry.archive, 24),
+            );
+            let burst = if entry.last_bytes > 0 {
+                format!("+{}", fmt_bytes_short(entry.last_bytes))
+            } else {
+                "open".to_owned()
+            };
+            c.txt_right_tabular_mid(292.0, cy, Weight::Medium, 10, burst_col, &burst);
+            c.txt_right_tabular_mid(
+                (STREAM_DIAG_W - 14) as f32,
+                cy,
+                Weight::SemiBold,
+                10,
+                if age <= 5.0 { WHITE } else { MUTED },
+                &fmt_bytes_short(entry.total_bytes),
+            );
+        }
+    }
     c
 }
 
@@ -1466,15 +1730,20 @@ pub(super) struct Panel {
     bench_last_paint: Instant,
     play_load_card: Option<Buffers>,
     play_load_last_paint: Instant,
+    stream_diag_card: Option<Buffers>,
+    stream_diag_last_paint: Instant,
     stream_rate_bytes: u64,
+    stream_rate_reads: u64,
     stream_rate_at: Instant,
     stream_mb_per_sec: f64,
+    stream_reads_per_sec: f64,
     loading_audio_muted: bool,
     last_audio_enforce: Instant,
     loading_peek: bool,
     hud_failed: bool,
     menu_failed: bool,
     bench_failed: bool,
+    stream_diag_failed: bool,
 }
 
 impl Drop for Panel {
@@ -1513,15 +1782,47 @@ impl Panel {
             bench_last_paint: now - Duration::from_secs(1),
             play_load_card: None,
             play_load_last_paint: now - Duration::from_secs(1),
+            stream_diag_card: None,
+            stream_diag_last_paint: now - Duration::from_secs(1),
             stream_rate_bytes: 0,
+            stream_rate_reads: 0,
             stream_rate_at: now,
             stream_mb_per_sec: 0.0,
+            stream_reads_per_sec: 0.0,
             loading_audio_muted: false,
             last_audio_enforce: now - Duration::from_secs(1),
             loading_peek: false,
             hud_failed: false,
             menu_failed: false,
             bench_failed: false,
+            stream_diag_failed: false,
+        }
+    }
+
+    fn update_stream_rates(&mut self, bytes_read: u64, reads_done: u64) {
+        let rate_dt = self.stream_rate_at.elapsed().as_secs_f64();
+        if rate_dt >= 0.45 {
+            let delta_bytes = bytes_read.saturating_sub(self.stream_rate_bytes);
+            let delta_reads = reads_done.saturating_sub(self.stream_rate_reads);
+            let instant_mbs = (delta_bytes as f64) / (1024.0 * 1024.0) / rate_dt;
+            let instant_rps = (delta_reads as f64) / rate_dt;
+            self.stream_mb_per_sec = if delta_bytes == 0 && self.stream_mb_per_sec < 0.25 {
+                0.0
+            } else if self.stream_mb_per_sec < 0.5 {
+                instant_mbs
+            } else {
+                self.stream_mb_per_sec * 0.55 + instant_mbs * 0.45
+            };
+            self.stream_reads_per_sec = if delta_reads == 0 && self.stream_reads_per_sec < 0.5 {
+                0.0
+            } else if self.stream_reads_per_sec < 1.0 {
+                instant_rps
+            } else {
+                self.stream_reads_per_sec * 0.55 + instant_rps * 0.45
+            };
+            self.stream_rate_bytes = bytes_read;
+            self.stream_rate_reads = reads_done;
+            self.stream_rate_at = Instant::now();
         }
     }
 
@@ -1529,6 +1830,7 @@ impl Panel {
         if f3_pressed() {
             if super::telemetry::play_loading_active() {
                 self.loading_peek = !self.loading_peek;
+                super::telemetry::set_play_loading_peeked(self.loading_peek);
             } else {
                 self.settings.mode = match self.settings.mode {
                     HudMode::Off => HudMode::Basic,
@@ -1691,13 +1993,17 @@ impl Panel {
         let _ours = crate::replay::record::unrecorded();
 
         let bench_loading = super::telemetry::bench_loading_active();
-        let play_loading = super::telemetry::play_loading_active() && !self.loading_peek;
-        let any_loading = (bench_loading || play_loading) && !self.bench_failed;
+        let play_mode = super::telemetry::play_loading_mode();
+        let play_fullscreen =
+            play_mode == super::telemetry::PlayLoadingMode::FullScreen && !self.loading_peek;
+        let play_corner =
+            play_mode == super::telemetry::PlayLoadingMode::Corner && !self.loading_peek;
+        let any_fullscreen_loading = (bench_loading || play_fullscreen) && !self.bench_failed;
 
-        // Silence background game audio while our loading screen is active;
-        // re-check every 250ms to catch late XAudio2 session creation, and
-        // unconditionally restore full audio the exact frame gameplay begins.
-        if any_loading {
+        // Silence background game audio ONLY while an opaque full-screen Vesper
+        // loading cover is active; re-check every 250ms to catch late XAudio2
+        // session creation, and unconditionally restore full audio once cleared.
+        if any_fullscreen_loading {
             if !self.loading_audio_muted
                 || self.last_audio_enforce.elapsed() >= Duration::from_millis(250)
             {
@@ -1710,8 +2016,8 @@ impl Panel {
             self.loading_audio_muted = false;
         }
 
-        // 0. Full-screen opaque Vesper loading screen (Benchmark or Play Data-Streaming)
-        if any_loading && !self.bench_failed {
+        // 0. Full-screen opaque Vesper loading screen (Benchmark or Skip-Intro Play)
+        if any_fullscreen_loading && !self.bench_failed {
             if self
                 .bench_bg
                 .as_ref()
@@ -1760,12 +2066,11 @@ impl Panel {
                 } else {
                     self.bench_failed = true;
                 }
-            } else if play_loading {
-                if self
-                    .play_load_card
-                    .as_ref()
-                    .is_none_or(|b| (b.format, b.scale) != (format, scale))
-                {
+            } else if play_fullscreen {
+                if self.play_load_card.as_ref().is_none_or(|b| {
+                    (b.format, b.scale, b.w, b.h)
+                        != (format, scale, PLAY_LOAD_W * scale, PLAY_LOAD_H * scale)
+                }) {
                     std::mem::forget(self.play_load_card.take());
                     self.play_load_card =
                         Buffers::new(host, format, scale, (PLAY_LOAD_W, PLAY_LOAD_H));
@@ -1774,21 +2079,13 @@ impl Panel {
                 if let (Some(bg), Some(card)) = (&mut self.bench_bg, &mut self.play_load_card) {
                     // SAFETY: open copy list, backbuffer in COPY_DEST, bg.tex in COPY_SOURCE.
                     unsafe { bg.record_fill(&list.list, back) };
-                    if self.play_load_last_paint.elapsed() >= ANIM_INTERVAL {
+                    let need_paint = self.play_load_last_paint.elapsed() >= ANIM_INTERVAL;
+                    let card_w = card.w;
+                    let card_h = card.h;
+                    if need_paint {
                         self.play_load_last_paint = Instant::now();
                         let snap = super::telemetry::loading_telemetry_snapshot();
-                        let rate_dt = self.stream_rate_at.elapsed().as_secs_f64();
-                        if rate_dt >= 0.45 {
-                            let delta = snap.bytes_read.saturating_sub(self.stream_rate_bytes);
-                            let instant_mbs = (delta as f64) / (1024.0 * 1024.0) / rate_dt;
-                            self.stream_mb_per_sec = if self.stream_mb_per_sec < 0.5 {
-                                instant_mbs
-                            } else {
-                                self.stream_mb_per_sec * 0.55 + instant_mbs * 0.45
-                            };
-                            self.stream_rate_bytes = snap.bytes_read;
-                            self.stream_rate_at = Instant::now();
-                        }
+                        self.update_stream_rates(snap.bytes_read, snap.reads_done);
                         let [local, _] = host.sample_video_memory();
                         let (vram_used_gb, vram_budget_gb) = local
                             .map(|s| (gib(s.CurrentUsage), gib(s.Budget)))
@@ -1803,12 +2100,18 @@ impl Panel {
                             shimmer_phase: self.started.elapsed().as_secs_f32(),
                         };
                         let canvas = paint_play_loading(&view);
-                        card.write(&canvas);
+                        if let Some(card) = &mut self.play_load_card {
+                            card.write(&canvas);
+                        }
                     }
-                    let dst_x = width.saturating_sub(card.w) / 2;
-                    let dst_y = height.saturating_sub(card.h) / 2;
-                    // SAFETY: open copy list with valid backbuffer and card buffer.
-                    unsafe { card.record_copy(&list.list, back, (dst_x, dst_y), (width, height)) };
+                    if let Some(card) = &mut self.play_load_card {
+                        let dst_x = width.saturating_sub(card_w) / 2;
+                        let dst_y = height.saturating_sub(card_h) / 2;
+                        // SAFETY: open copy list with valid backbuffer and card buffer.
+                        unsafe {
+                            card.record_copy(&list.list, back, (dst_x, dst_y), (width, height))
+                        };
+                    }
 
                     // Allow `~` Vesper Control Center to open cleanly even during loading.
                     if self.menu.open && !self.menu_failed {
@@ -1839,6 +2142,63 @@ impl Panel {
             }
         }
 
+        let margin = 16 * scale;
+        let mut primary_corner_h: u32 = 0;
+
+        // 0b. Compact corner streaming widget when stock intro/slideshows stay visible
+        if play_corner && !self.bench_failed {
+            if self.play_load_card.as_ref().is_none_or(|b| {
+                (b.format, b.scale, b.w, b.h)
+                    != (format, scale, PLAY_CORNER_W * scale, PLAY_CORNER_H * scale)
+            }) {
+                std::mem::forget(self.play_load_card.take());
+                self.play_load_card =
+                    Buffers::new(host, format, scale, (PLAY_CORNER_W, PLAY_CORNER_H));
+                self.play_load_last_paint = Instant::now() - Duration::from_secs(1);
+            }
+            if self.play_load_card.is_some() {
+                if self.play_load_last_paint.elapsed() >= ANIM_INTERVAL {
+                    self.play_load_last_paint = Instant::now();
+                    let snap = super::telemetry::loading_telemetry_snapshot();
+                    self.update_stream_rates(snap.bytes_read, snap.reads_done);
+                    let [local, _] = host.sample_video_memory();
+                    let (vram_used_gb, vram_budget_gb) = local
+                        .map(|s| (gib(s.CurrentUsage), gib(s.Budget)))
+                        .unwrap_or((0.0, 0.0));
+                    let proc_ram_gb = gib(process_private_bytes());
+                    let view = PlayLoadView {
+                        snap: &snap,
+                        mb_per_sec: self.stream_mb_per_sec,
+                        vram_used_gb,
+                        vram_budget_gb,
+                        proc_ram_gb,
+                        shimmer_phase: self.started.elapsed().as_secs_f32(),
+                    };
+                    let canvas = paint_play_loading_corner(&view);
+                    if let Some(card) = &mut self.play_load_card {
+                        card.write(&canvas);
+                    }
+                }
+                if let Some(card) = &mut self.play_load_card {
+                    let dst_x = match self.settings.corner {
+                        HudCorner::TopLeft | HudCorner::BottomLeft => margin,
+                        HudCorner::TopRight | HudCorner::BottomRight => {
+                            width.saturating_sub(card.w + margin)
+                        }
+                    };
+                    let dst_y = match self.settings.corner {
+                        HudCorner::TopLeft | HudCorner::TopRight => margin,
+                        HudCorner::BottomLeft | HudCorner::BottomRight => {
+                            height.saturating_sub(card.h + margin)
+                        }
+                    };
+                    // SAFETY: open copy list with valid backbuffer and card buffer.
+                    unsafe { card.record_copy(&list.list, back, (dst_x, dst_y), (width, height)) };
+                    primary_corner_h = card.h;
+                }
+            }
+        }
+
         // 1. HUD overlay
         if self.settings.mode != HudMode::Off
             && !self.hud_failed
@@ -1861,7 +2221,6 @@ impl Panel {
                     };
                     buf.write(&canvas);
                 }
-                let margin = 16 * scale;
                 let dst_x = match self.settings.corner {
                     HudCorner::TopLeft | HudCorner::BottomLeft => margin,
                     HudCorner::TopRight | HudCorner::BottomRight => width.saturating_sub(buf.w + margin),
@@ -1872,6 +2231,86 @@ impl Panel {
                 };
                 // SAFETY: open copy list with valid backbuffer and card buffer.
                 unsafe { buf.record_copy(&list.list, back, (dst_x, dst_y), (width, height)) };
+                primary_corner_h = primary_corner_h.max(buf.h);
+            }
+        }
+
+        // 1b. Live DirectStorage & texture streaming diagnostics feed (toggleable in `~` Overlay)
+        if super::telemetry::stream_diag_enabled() && !self.stream_diag_failed {
+            if self.stream_diag_card.as_ref().is_none_or(|b| {
+                (b.format, b.scale, b.w, b.h)
+                    != (format, scale, STREAM_DIAG_W * scale, STREAM_DIAG_H * scale)
+            }) {
+                std::mem::forget(self.stream_diag_card.take());
+                self.stream_diag_card =
+                    Buffers::new(host, format, scale, (STREAM_DIAG_W, STREAM_DIAG_H));
+                self.stream_diag_failed = self.stream_diag_card.is_none();
+                self.stream_diag_last_paint = Instant::now() - Duration::from_secs(1);
+            }
+            if self.stream_diag_card.is_some() {
+                if self.stream_diag_last_paint.elapsed() >= Duration::from_millis(125) {
+                    let now = Instant::now();
+                    self.stream_diag_last_paint = now;
+                    let snap = super::telemetry::loading_telemetry_snapshot();
+                    self.update_stream_rates(snap.bytes_read, snap.reads_done);
+                    let archives = super::telemetry::recent_stream_archives(5);
+                    let (tex_queued, tex_dropped) = super::telemetry::bench_texture_queue();
+                    let view = StreamDiagView {
+                        snap: &snap,
+                        archives: &archives,
+                        mb_per_sec: self.stream_mb_per_sec,
+                        reads_per_sec: self.stream_reads_per_sec,
+                        tex_queued,
+                        tex_dropped,
+                        now,
+                        shimmer_phase: self.started.elapsed().as_secs_f32(),
+                    };
+                    let canvas = paint_stream_diag(&view);
+                    if let Some(card) = &mut self.stream_diag_card {
+                        card.write(&canvas);
+                    }
+                }
+                if let Some(card) = &mut self.stream_diag_card {
+                    let gap = 10 * scale;
+                    let stack_h = if primary_corner_h > 0 {
+                        primary_corner_h + gap
+                    } else {
+                        0
+                    };
+                    let fits_stacked = margin + stack_h + card.h + margin <= height;
+                    let (dst_x, dst_y) = if fits_stacked {
+                        let x = match self.settings.corner {
+                            HudCorner::TopLeft | HudCorner::BottomLeft => margin,
+                            HudCorner::TopRight | HudCorner::BottomRight => {
+                                width.saturating_sub(card.w + margin)
+                            }
+                        };
+                        let y = match self.settings.corner {
+                            HudCorner::TopLeft | HudCorner::TopRight => margin + stack_h,
+                            HudCorner::BottomLeft | HudCorner::BottomRight => {
+                                height.saturating_sub(margin + stack_h + card.h)
+                            }
+                        };
+                        (x, y)
+                    } else {
+                        // If tall Advanced HUD leaves no vertical room, dock in the opposite corner.
+                        let x = match self.settings.corner {
+                            HudCorner::TopLeft | HudCorner::BottomLeft => {
+                                width.saturating_sub(card.w + margin)
+                            }
+                            HudCorner::TopRight | HudCorner::BottomRight => margin,
+                        };
+                        let y = match self.settings.corner {
+                            HudCorner::TopLeft | HudCorner::TopRight => margin,
+                            HudCorner::BottomLeft | HudCorner::BottomRight => {
+                                height.saturating_sub(card.h + margin)
+                            }
+                        };
+                        (x, y)
+                    };
+                    // SAFETY: open copy list with valid backbuffer and streaming card buffer.
+                    unsafe { card.record_copy(&list.list, back, (dst_x, dst_y), (width, height)) };
+                }
             }
         }
 
@@ -2070,12 +2509,55 @@ mod tests {
             shaders_cached: 14_208,
             shaders_translated: 0,
         };
-        let play_load = paint_play_loading(&PlayLoadView {
+        let play_view = PlayLoadView {
             snap: &load_snap,
             mb_per_sec: 428.0,
             vram_used_gb: 6.4,
             vram_budget_gb: 15.8,
             proc_ram_gb: 18.2,
+            shimmer_phase: 0.42,
+        };
+        let play_load = paint_play_loading(&play_view);
+        let play_corner = paint_play_loading_corner(&play_view);
+        let now = Instant::now();
+        let sample_archives = [
+            crate::host::telemetry::StreamArchiveEntry {
+                archive: "levels.rpf".to_owned(),
+                total_bytes: 1_940 << 20,
+                last_bytes: 256 << 10,
+                reads: 8_420,
+                last_at: now - Duration::from_millis(200),
+            },
+            crate::host::telemetry::StreamArchiveEntry {
+                archive: "x64w.rpf".to_owned(),
+                total_bytes: 412 << 20,
+                last_bytes: 64 << 10,
+                reads: 2_310,
+                last_at: now - Duration::from_millis(800),
+            },
+            crate::host::telemetry::StreamArchiveEntry {
+                archive: "common.rpf".to_owned(),
+                total_bytes: 128 << 20,
+                last_bytes: 128 << 10,
+                reads: 1_190,
+                last_at: now - Duration::from_secs(3),
+            },
+            crate::host::telemetry::StreamArchiveEntry {
+                archive: "audio_sfx.rpf".to_owned(),
+                total_bytes: 41 << 20,
+                last_bytes: 32 << 10,
+                reads: 420,
+                last_at: now - Duration::from_secs(8),
+            },
+        ];
+        let stream_diag = paint_stream_diag(&StreamDiagView {
+            snap: &load_snap,
+            archives: &sample_archives,
+            mb_per_sec: 142.0,
+            reads_per_sec: 640.0,
+            tex_queued: 12,
+            tex_dropped: 0,
+            now,
             shimmer_phase: 0.42,
         });
         let mut m = MenuState::new();
@@ -2092,7 +2574,18 @@ mod tests {
         m.snap_animations(&cfg);
         let menu_lb = paint_menu(&m, &cfg, Some(&snap));
 
-        for canvas in [&basic, &adv, &bench, &play_load, &menu_ov, &menu_lt, &menu_pc, &menu_lb] {
+        for canvas in [
+            &basic,
+            &adv,
+            &bench,
+            &play_load,
+            &play_corner,
+            &stream_diag,
+            &menu_ov,
+            &menu_lt,
+            &menu_pc,
+            &menu_lb,
+        ] {
             let pitch = (canvas.w as u32 * 4).next_multiple_of(256) as usize;
             let packed = canvas.pack(1, DXGI_FORMAT_R10G10B10A2_UNORM, pitch);
             assert_eq!(packed.len(), pitch * canvas.h);
@@ -2108,6 +2601,8 @@ mod tests {
             write_png(&dir.join("hud_advanced.png"), &adv);
             write_png(&dir.join("bench_loading.png"), &bench);
             write_png(&dir.join("play_loading.png"), &play_load);
+            write_png(&dir.join("play_loading_corner.png"), &play_corner);
+            write_png(&dir.join("stream_diag.png"), &stream_diag);
             write_png(&dir.join("menu_overlay.png"), &menu_ov);
             write_png(&dir.join("menu_lighting.png"), &menu_lt);
             write_png(&dir.join("menu_pacing.png"), &menu_pc);

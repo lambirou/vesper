@@ -1,121 +1,132 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 494" width="1100" height="494" role="img" aria-label="Vesper Verified Driving Telemetry Progression">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 494" width="1100" height="494" role="img" aria-label="Vesper v0.9.1 vs v0.9.2 Native 1440p HW RT Benchmarks">
   <rect x="0.75" y="0.75" width="1098.5" height="492.5" rx="16" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.5"/>
 
   <!-- Header -->
-  <text x="28" y="36" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="16" font-weight="700" letter-spacing="0.4" fill="#0F172A">Verified Driving Telemetry · Series X Native 1440p (HW RT)</text>
-  <text x="28" y="57" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="500" fill="#475569">AMD RX 9070 XT 16 GB · Ryzen 7 5800X3D · 32 GB DDR4 · Native 1440p HW RT (Zero Upscaling)</text>
+  <text x="28" y="36" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="16" font-weight="700" letter-spacing="0.4" fill="#0F172A">v0.9.1 vs v0.9.2 · Series X Native 1440p HW RT (City Stress Suite)</text>
+  <text x="28" y="57" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="500" fill="#475569">AMD RX 9070 XT 16 GB · Ryzen 7 5800X3D · 32 GB DDR4 · Zero Upscaling · Visual QA 20/20 PASS</text>
   <line x1="28" y1="72" x2="1072" y2="72" stroke="#E2E8F0" stroke-width="1"/>
 
-  <!-- Card 1: p95 Frame Time -->
+  <!-- Card 1: Composite Avg & Median FPS -->
   <g transform="translate(28, 84)">
     <rect x="0" y="0" width="514" height="190" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>
-    <text x="18" y="26" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#0F172A">p95 Frame Time (ms, lower is better)</text>
+    <text x="18" y="26" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#0F172A">Composite Frame Rate (0 - 30.0 FPS Target)</text>
+    <text x="496" y="26" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5" font-weight="600" fill="#059669">Higher is better</text>
     <line x1="18" y1="38" x2="496" y2="38" stroke="#F1F5F9" stroke-width="1"/>
     <g font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12">
-      <text x="18" y="57" font-weight="500" fill="#64748B">Phase 0 [8daed29]</text>
-      <text x="496" y="57" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="500" fill="#64748B">216.4 ms</text>
+      <text x="18" y="57" font-weight="500" fill="#64748B">v0.9.1 Composite Avg</text>
+      <text x="496" y="57" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="500" fill="#64748B">16.67 FPS</text>
       <rect x="18" y="64" width="478" height="7" rx="3.5" fill="#F1F5F9"/>
-      <rect x="18" y="64" width="431.0" height="7" rx="3.5" fill="#CBD5E1"/>
+      <rect x="18" y="64" width="265.6" height="7" rx="3.5" fill="#94A3B8"/>
 
-      <text x="18" y="90" font-weight="500" fill="#64748B">Phase 1B [52bda3b]</text>
-      <text x="496" y="90" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="500" fill="#64748B">154.2 ms</text>
+      <text x="18" y="90" font-weight="700" fill="#0F172A">v0.9.2 Composite Avg</text>
+      <text x="496" y="90" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#059669">21.41 FPS (+28.4%)</text>
       <rect x="18" y="97" width="478" height="7" rx="3.5" fill="#F1F5F9"/>
-      <rect x="18" y="97" width="307.1" height="7" rx="3.5" fill="#94A3B8"/>
+      <rect x="18" y="97" width="341.1" height="7" rx="3.5" fill="#059669"/>
 
-      <text x="18" y="123" font-weight="500" fill="#334155">Phase 1C [45635f9]</text>
-      <text x="496" y="123" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="500" fill="#334155">131.3 ms (-39.3%)</text>
+      <text x="18" y="123" font-weight="500" fill="#64748B">v0.9.1 Median (p50)</text>
+      <text x="496" y="123" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="500" fill="#64748B">18.38 FPS (54.4 ms)</text>
       <rect x="18" y="130" width="478" height="7" rx="3.5" fill="#F1F5F9"/>
-      <rect x="18" y="130" width="261.5" height="7" rx="3.5" fill="#64748B"/>
+      <rect x="18" y="130" width="292.9" height="7" rx="3.5" fill="#94A3B8"/>
 
-      <text x="18" y="156" font-weight="700" fill="#0F172A">v0.9.0 [710a73f · 3,115f Drive]</text>
-      <text x="496" y="156" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#C53034">87.5 ms (-59.6%)</text>
+      <text x="18" y="156" font-weight="700" fill="#0F172A">v0.9.2 Median (p50)</text>
+      <text x="496" y="156" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#C53034">22.75 FPS (44.0 ms · +23.8%)</text>
       <rect x="18" y="163" width="478" height="7" rx="3.5" fill="#F1F5F9"/>
-      <rect x="18" y="163" width="174.3" height="7" rx="3.5" fill="#DC3E42"/>
+      <rect x="18" y="163" width="362.5" height="7" rx="3.5" fill="#DC3E42"/>
     </g>
   </g>
 
-  <!-- Card 2: p99 / 1% Low -->
+  <!-- Card 2: 1% & 0.1% Lows -->
   <g transform="translate(558, 84)">
     <rect x="0" y="0" width="514" height="190" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>
-    <text x="18" y="26" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#0F172A">p99 Frame Time / 1% Low</text>
+    <text x="18" y="26" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#0F172A">Frame-Time Lows (1% &amp; 0.1% Low FPS)</text>
+    <text x="496" y="26" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5" font-weight="600" fill="#059669">Higher is better</text>
     <line x1="18" y1="38" x2="496" y2="38" stroke="#F1F5F9" stroke-width="1"/>
     <g font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12">
-      <text x="18" y="57" font-weight="500" fill="#64748B">Phase 0 [8daed29]</text>
-      <text x="496" y="57" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="500" fill="#64748B">436.1 ms (2.29 FPS)</text>
+      <text x="18" y="57" font-weight="500" fill="#64748B">v0.9.1 1% Low</text>
+      <text x="496" y="57" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="500" fill="#64748B">7.40 FPS (135.2 ms)</text>
       <rect x="18" y="64" width="478" height="7" rx="3.5" fill="#F1F5F9"/>
-      <rect x="18" y="64" width="434.3" height="7" rx="3.5" fill="#CBD5E1"/>
+      <rect x="18" y="64" width="235.8" height="7" rx="3.5" fill="#94A3B8"/>
 
-      <text x="18" y="90" font-weight="500" fill="#64748B">Phase 1B [52bda3b]</text>
-      <text x="496" y="90" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="500" fill="#64748B">233.9 ms (4.28 FPS)</text>
+      <text x="18" y="90" font-weight="700" fill="#0F172A">v0.9.2 1% Low</text>
+      <text x="496" y="90" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#059669">9.21 FPS (108.5 ms · +24.5%)</text>
       <rect x="18" y="97" width="478" height="7" rx="3.5" fill="#F1F5F9"/>
-      <rect x="18" y="97" width="232.9" height="7" rx="3.5" fill="#94A3B8"/>
+      <rect x="18" y="97" width="293.5" height="7" rx="3.5" fill="#059669"/>
 
-      <text x="18" y="123" font-weight="500" fill="#334155">Phase 1C [45635f9]</text>
-      <text x="496" y="123" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="500" fill="#334155">221.4 ms (4.52 FPS)</text>
+      <text x="18" y="123" font-weight="500" fill="#64748B">v0.9.1 0.1% Low</text>
+      <text x="496" y="123" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="500" fill="#64748B">4.10 FPS (243.9 ms)</text>
       <rect x="18" y="130" width="478" height="7" rx="3.5" fill="#F1F5F9"/>
-      <rect x="18" y="130" width="220.5" height="7" rx="3.5" fill="#64748B"/>
+      <rect x="18" y="130" width="130.7" height="7" rx="3.5" fill="#94A3B8"/>
 
-      <text x="18" y="156" font-weight="700" fill="#0F172A">v0.9.0 [710a73f · 3,115f Drive]</text>
-      <text x="496" y="156" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#C53034">154.7 ms (6.46 FPS · +182%)</text>
+      <text x="18" y="156" font-weight="700" fill="#0F172A">v0.9.2 0.1% Low</text>
+      <text x="496" y="156" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#C53034">6.92 FPS (144.5 ms · +68.8%)</text>
       <rect x="18" y="163" width="478" height="7" rx="3.5" fill="#F1F5F9"/>
-      <rect x="18" y="163" width="154.1" height="7" rx="3.5" fill="#DC3E42"/>
+      <rect x="18" y="163" width="220.5" height="7" rx="3.5" fill="#DC3E42"/>
     </g>
   </g>
 
-  <!-- Card 3: Frames > 100ms -->
+  <!-- Card 3: Per-Scene Avg FPS (v0.9.1 -> v0.9.2) -->
   <g transform="translate(28, 288)">
     <rect x="0" y="0" width="514" height="190" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>
-    <text x="18" y="26" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#0F172A">Severe Hitch Rate (Frames &gt; 100 ms)</text>
+    <text x="18" y="26" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#0F172A">Per-Scene Avg FPS (v0.9.1 -&gt; v0.9.2)</text>
+    <text x="496" y="26" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5" font-weight="600" fill="#64748B">30.0 FPS Scale</text>
     <line x1="18" y1="38" x2="496" y2="38" stroke="#F1F5F9" stroke-width="1"/>
     <g font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12">
-      <text x="18" y="57" font-weight="500" fill="#64748B">Phase 0 [8daed29]</text>
-      <text x="496" y="57" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="500" fill="#64748B">23.52%</text>
+      <text x="18" y="57" font-weight="500" fill="#334155">S1 Coastal Highway Settle</text>
+      <text x="496" y="57" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="600" fill="#059669">21.83 -&gt; 23.89 FPS (+9.4%)</text>
       <rect x="18" y="64" width="478" height="7" rx="3.5" fill="#F1F5F9"/>
-      <rect x="18" y="64" width="432.4" height="7" rx="3.5" fill="#CBD5E1"/>
+      <rect x="18" y="64" width="380.6" height="7" rx="3.5" fill="#059669"/>
+      <rect x="18" y="64" width="347.8" height="7" rx="3.5" fill="#94A3B8" opacity="0.65"/>
 
-      <text x="18" y="90" font-weight="500" fill="#64748B">Phase 1B [52bda3b]</text>
-      <text x="496" y="90" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="500" fill="#64748B">20.17%</text>
+      <text x="18" y="90" font-weight="500" fill="#334155">S2 Financial District (Sunset RT)</text>
+      <text x="496" y="90" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="600" fill="#C53034">16.77 -&gt; 20.17 FPS (+20.3%)</text>
       <rect x="18" y="97" width="478" height="7" rx="3.5" fill="#F1F5F9"/>
-      <rect x="18" y="97" width="370.8" height="7" rx="3.5" fill="#94A3B8"/>
+      <rect x="18" y="97" width="321.4" height="7" rx="3.5" fill="#DC3E42"/>
+      <rect x="18" y="97" width="267.2" height="7" rx="3.5" fill="#94A3B8" opacity="0.65"/>
 
-      <text x="18" y="123" font-weight="500" fill="#334155">Phase 1C [45635f9]</text>
-      <text x="496" y="123" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="500" fill="#334155">11.29% (-52.0%)</text>
+      <text x="18" y="123" font-weight="700" fill="#0F172A">S3 Dense Downtown (Midday)</text>
+      <text x="496" y="123" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#059669">15.22 -&gt; 23.60 FPS (+55.1%)</text>
       <rect x="18" y="130" width="478" height="7" rx="3.5" fill="#F1F5F9"/>
-      <rect x="18" y="130" width="207.6" height="7" rx="3.5" fill="#64748B"/>
+      <rect x="18" y="130" width="376.0" height="7" rx="3.5" fill="#059669"/>
+      <rect x="18" y="130" width="242.5" height="7" rx="3.5" fill="#94A3B8" opacity="0.65"/>
 
-      <text x="18" y="156" font-weight="700" fill="#0F172A">v0.9.0 [710a73f · 3,115f Drive]</text>
-      <text x="496" y="156" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#059669">2.57% (-89.1%)</text>
+      <text x="18" y="156" font-weight="500" fill="#334155">S4 Neon Boulevard (Twilight)</text>
+      <text x="496" y="156" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="600" fill="#C53034">16.53 -&gt; 19.76 FPS (+19.5%)</text>
       <rect x="18" y="163" width="478" height="7" rx="3.5" fill="#F1F5F9"/>
-      <rect x="18" y="163" width="47.2" height="7" rx="3.5" fill="#059669"/>
+      <rect x="18" y="163" width="314.8" height="7" rx="3.5" fill="#DC3E42"/>
+      <rect x="18" y="163" width="263.4" height="7" rx="3.5" fill="#94A3B8" opacity="0.65"/>
     </g>
   </g>
 
-  <!-- Card 4: Native 1440p HW RT FPS -->
+  <!-- Card 4: Hitches & Spike Reduction -->
   <g transform="translate(558, 288)">
     <rect x="0" y="0" width="514" height="190" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>
-    <text x="18" y="26" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#0F172A">Native 1440p HW RT FPS (0 - 30.0 FPS Target)</text>
-    <text x="496" y="26" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5" font-weight="600" fill="#059669">30.0 FPS Cap</text>
+    <text x="18" y="26" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="700" fill="#0F172A">Severe Hitches &amp; Worst Spikes (v0.9.1 -&gt; v0.9.2)</text>
+    <text x="496" y="26" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="10.5" font-weight="600" fill="#059669">Lower is better</text>
     <line x1="18" y1="38" x2="496" y2="38" stroke="#F1F5F9" stroke-width="1"/>
     <g font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12">
-      <text x="18" y="57" font-weight="500" fill="#64748B">Phase 0 Open-World p50 (1440p HW RT)</text>
-      <text x="496" y="57" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="500" fill="#64748B">18.27 FPS</text>
+      <text x="18" y="57" font-weight="700" fill="#0F172A">Total Hitches &gt;= 100 ms</text>
+      <text x="496" y="57" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#059669">175 -&gt; 52 (-70.3%)</text>
       <rect x="18" y="64" width="478" height="7" rx="3.5" fill="#F1F5F9"/>
-      <rect x="18" y="64" width="291.1" height="7" rx="3.5" fill="#CBD5E1"/>
+      <rect x="18" y="64" width="430.0" height="7" rx="3.5" fill="#CBD5E1"/>
+      <rect x="18" y="64" width="127.8" height="7" rx="3.5" fill="#059669"/>
 
-      <text x="18" y="90" font-weight="500" fill="#334155">7-Scene Native Avg (1440p HW RT)</text>
-      <text x="496" y="90" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="600" fill="#0F172A">19.03 FPS</text>
+      <text x="18" y="90" font-weight="700" fill="#0F172A">Downtown Midday Hitches &gt;= 100 ms</text>
+      <text x="496" y="90" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#059669">77 -&gt; 0 (-100%)</text>
       <rect x="18" y="97" width="478" height="7" rx="3.5" fill="#F1F5F9"/>
-      <rect x="18" y="97" width="303.2" height="7" rx="3.5" fill="#64748B"/>
+      <rect x="18" y="97" width="430.0" height="7" rx="3.5" fill="#CBD5E1"/>
+      <rect x="18" y="97" width="7" height="7" rx="3.5" fill="#059669"/>
 
-      <text x="18" y="123" font-weight="500" fill="#334155">Open-World Driving p50 (1440p HW RT)</text>
-      <text x="496" y="123" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="600" fill="#0F172A">20.08 FPS</text>
+      <text x="18" y="123" font-weight="500" fill="#334155">Max Frame Time Spike</text>
+      <text x="496" y="123" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="600" fill="#C53034">314.3 -&gt; 189.3 ms (-39.8%)</text>
       <rect x="18" y="130" width="478" height="7" rx="3.5" fill="#F1F5F9"/>
-      <rect x="18" y="130" width="319.9" height="7" rx="3.5" fill="#DC3E42"/>
+      <rect x="18" y="130" width="430.0" height="7" rx="3.5" fill="#CBD5E1"/>
+      <rect x="18" y="130" width="259.0" height="7" rx="3.5" fill="#DC3E42"/>
 
-      <text x="18" y="156" font-weight="700" fill="#0F172A">Bench S7 Open Water (1440p HW RT)</text>
-      <text x="496" y="156" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#059669">29.85 FPS avg</text>
+      <text x="18" y="156" font-weight="500" fill="#334155">p99 Frame Time</text>
+      <text x="496" y="156" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="600" fill="#C53034">135.2 -&gt; 108.5 ms (-19.7%)</text>
       <rect x="18" y="163" width="478" height="7" rx="3.5" fill="#F1F5F9"/>
-      <rect x="18" y="163" width="475.6" height="7" rx="3.5" fill="#059669"/>
+      <rect x="18" y="163" width="430.0" height="7" rx="3.5" fill="#CBD5E1"/>
+      <rect x="18" y="163" width="345.1" height="7" rx="3.5" fill="#DC3E42"/>
     </g>
   </g>
 </svg>

@@ -579,7 +579,7 @@ pub(super) fn cut_for(runs: &[&HostList]) -> Option<usize> {
         return None;
     }
     // (Most submissions have none.)
-    let first = runs.iter().position(|l| l.deferred().copies.iter().any(|s| matches!(s, Step::Placed(_))))?;
+    let first = runs.iter().position(|l| l.deferred().has_placed)?;
     if first + 1 == runs.len() {
         return None;
     }
@@ -680,18 +680,26 @@ fn record(
     // them. The buffers start in the common state (the list is the first of
     // its call) and are promoted by their first use.
     unsafe {
-        if first {
-            // What earlier lists' shaders wrote, first.
-            list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
-                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
-                Anonymous: D3D12_RESOURCE_BARRIER_0 {
-                    UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
-                        pResource: std::mem::ManuallyDrop::new(None),
-                    }),
-                },
-            }]);
-        } else {
+        if first && !sources.is_empty() {
+            // Synchronize only the buffers read by this fill pass instead of a
+            // global `UAV(NULL)` pipeline drain across unrelated GPU work.
+            let uavs: Vec<D3D12_RESOURCE_BARRIER> = sources
+                .iter()
+                .map(|b| D3D12_RESOURCE_BARRIER {
+                    Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                    Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                    Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                        UAV: std::mem::ManuallyDrop::new(D3D12_RESOURCE_UAV_BARRIER {
+                            pResource: std::mem::ManuallyDrop::new(Some((*b).clone())),
+                        }),
+                    },
+                })
+                .collect();
+            list.ResourceBarrier(&uavs);
+            for mut b in uavs {
+                std::mem::ManuallyDrop::drop(&mut b.Anonymous.UAV);
+            }
+        } else if !first {
             list.ResourceBarrier(&[transition(between, constants, dest)]);
         }
         for &(buffer, offset, at, len) in reads {

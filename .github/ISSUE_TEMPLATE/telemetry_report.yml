@@ -1,12 +1,12 @@
 name: Telemetry & Benchmark Report
-description: Share AMD Radeon native 1440p driving telemetry or 7-scene benchmark scorecards from VesperLauncher.exe.
+description: Share AMD Radeon native Series X driving telemetry or benchmark scorecards from VesperLauncher.exe.
 title: "[TELEMETRY] <AMD GPU> · <Profile> · <p50 FPS>"
 labels: ["telemetry", "benchmark"]
 body:
   - type: markdown
     attributes:
       value: |
-        Native 1440p driving telemetry and 7-scene benchmark runs on **AMD Radeon GPUs (RX 6000 / 7000 / 9000, RDNA 2+, 16 GB+ VRAM / 32 GB+ RAM)** drive our push to locked native 30 FPS.
+        Native Series X driving telemetry and benchmark runs on **AMD Radeon GPUs (RX 6000 / 7000 / 9000, RDNA 2+, 16 GB+ VRAM / 32 GB+ RAM)** drive our push to locked native 30 FPS.
 
         Low-end builds, Series S / low-RAM configs, and upscaling runs are not supported right now.
 
@@ -33,12 +33,13 @@ body:
   - type: dropdown
     id: run_mode
     attributes:
-      label: Run Mode & Profile (Native Series X)
+      label: Run Mode & Preset (Native Series X HW RT)
       options:
-        - 7-Scene Deterministic Benchmark - 1440p Native · HW RT
-        - 7-Scene Deterministic Benchmark - 1080p Native · HW RT
-        - 7-Scene Deterministic Benchmark - 1440p Native · Non-RT Fast
+        - Benchmark - 1440p Native · HW RT
+        - Benchmark - 4K Native · HW RT
+        - Benchmark - 1080p Native · HW RT
         - Open-World Driving (Play) - 1440p Native · HW RT
+        - Open-World Driving (Play) - 4K Native · HW RT
         - Open-World Driving (Play) - 1080p Native · HW RT
     validations:
       required: true
@@ -46,13 +47,13 @@ body:
     id: build
     attributes:
       label: Vesper Release / Commit Tag
-      placeholder: "v0.9.1 (6bb258a)"
+      placeholder: "v0.9.2"
     validations:
       required: true
   - type: textarea
     id: summary
     attributes:
       label: Paste `summary.txt` / Scorecard & Attach `vesper_report_*.zip`
-      description: Drag-and-drop your `vesper_report_*.zip` here and paste the contents of `summary.txt` (or your 7-scene scorecard).
+      description: Drag-and-drop your `vesper_report_*.zip` here and paste the contents of `summary.txt` (or your benchmark scorecard).
     validations:
       required: true

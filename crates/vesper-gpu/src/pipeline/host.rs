@@ -399,17 +399,19 @@ pub(crate) struct HostPipeline {
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     pub(crate) state: String,
     /// A mesh pipeline with the amplification stage of `crate::indirect::launch`.
-    pub(crate) launch: Option<Launch>,
+    pub(crate) launch: Option<Arc<Launch>>,
 }
 
 /// What a mesh pipeline with the amplification stage of `crate::indirect::launch`
 /// has besides: the stage's root parameters, and the same pipeline without
 /// the stage for the indirect calls the stage does not launch (a count
-/// buffer, more than one record), made the first time one comes.
+/// buffer, more than one record), made lazily or warmed asynchronously on
+/// first use.
 pub(crate) struct Launch {
     /// The direct group count, the record, the budget.
     pub(crate) roots: [u32; 3],
     plain: std::sync::OnceLock<Option<ID3D12PipelineState>>,
+    queued: std::sync::atomic::AtomicBool,
     recipe: Recipe,
 }
 
@@ -426,6 +428,51 @@ struct Recipe {
 }
 
 impl Launch {
+    /// Returns the unlaunched mesh pipeline immediately if already compiled;
+    /// otherwise queues an asynchronous low-priority background compile so
+    /// hot list-translation threads never stall in `CreatePipelineState`.
+    pub(crate) fn plain_if_ready(self: &Arc<Self>) -> Option<&ID3D12PipelineState> {
+        if let Some(opt) = self.plain.get() {
+            return opt.as_ref();
+        }
+        self.warm_async();
+        None
+    }
+
+    /// Queues one asynchronous background compile of [`Self::plain`] for this
+    /// mesh pipeline (only called for pipelines that are actually bound/drawn,
+    /// avoiding upfront memory bloat on unused catalog PSOs).
+    pub(crate) fn warm_async(self: &Arc<Self>) {
+        if self.plain.get().is_some()
+            || self.queued.swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return;
+        }
+        static WORK: std::sync::OnceLock<std::sync::mpsc::Sender<std::sync::Weak<Launch>>> =
+            std::sync::OnceLock::new();
+        let tx = WORK.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<std::sync::Weak<Launch>>();
+            let _ = std::thread::Builder::new()
+                .name("vesper-plain-pso".into())
+                .spawn(move || {
+                    #[cfg(windows)]
+                    unsafe {
+                        use windows_sys::Win32::System::Threading::{
+                            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+                        };
+                        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                    }
+                    while let Ok(weak) = rx.recv() {
+                        if let Some(launch) = weak.upgrade() {
+                            let _ = launch.plain();
+                        }
+                    }
+                });
+            tx
+        });
+        let _ = tx.send(Arc::downgrade(self));
+    }
+
     /// The pipeline without the amplification stage (`None` if the host
     /// refused it: the call is dropped).
     pub(crate) fn plain(&self) -> Option<&ID3D12PipelineState> {
@@ -918,11 +965,12 @@ impl HostPipeline {
                         };
                         (
                             pso,
-                            Some(Launch {
+                            Some(Arc::new(Launch {
                                 roots,
                                 plain: std::sync::OnceLock::new(),
+                                queued: std::sync::atomic::AtomicBool::new(false),
                                 recipe,
-                            }),
+                            })),
                         )
                     }
                     Err(e) => {

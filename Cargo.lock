@@ -630,7 +630,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vesper"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "blake3",
@@ -651,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-core"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "serde",
@@ -663,11 +663,11 @@ dependencies = [
 
 [[package]]
 name = "vesper-formats"
-version = "0.9.1"
+version = "0.9.2"
 
 [[package]]
 name = "vesper-game"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "memchr",
  "zlib-rs",
@@ -675,7 +675,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-gpu"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "blake3",
@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-hle"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "opus-pure",
  "tempfile",
@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-loader"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "blake3",
@@ -723,7 +723,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-pe"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "object",
  "thiserror",
@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-pipeline"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "blake3",
@@ -742,7 +742,7 @@ dependencies = [
 
 [[package]]
 name = "vesper-shader"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "thiserror",
  "windows",
@@ -896,7 +896,7 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 
 [[package]]
 name = "xtask"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "clap",

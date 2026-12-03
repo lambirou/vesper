@@ -278,7 +278,7 @@ fn wanted_for_mode(at: u64, len: u64, window: bool, mode: u8) -> bool {
     if end <= LOW {
         return !is_aliased(at, len);
     }
-    if at < LOW || is_aliased(at, len) {
+    if at < LOW || is_aliased(at, len) || crate::shadow::is_wc_noncoherent_gpu_pool(at) {
         return false;
     }
     if window {
@@ -648,15 +648,18 @@ mod tests {
 
     #[test]
     fn hybrid_gddr6_policy_places_small_above_4_gib_and_excludes_aliases() {
+        // Use a synthetic high VA above `upload::reserve`'s `[4 GiB, 128 GiB)` arena window
+        // so earlier tests allocating `Upload` arenas cannot mark this range WC non-coherent.
+        const TEST_HIGH: u64 = 0x40_0000_0000;
         assert_eq!(expand_mode(), 1);
         assert!(port_buffers());
-        assert!(!wanted_for_mode(LOW + 0x10_0000, 512 << 10, true, 1));
-        assert!(wanted_for_mode(LOW + 0x10_0000, 512 << 10, true, 2));
-        assert!(!wanted_for_mode(LOW + 0x10_0000, 2 << 20, true, 2));
-        assert!(wanted_for_mode(LOW + 0x10_0000, 16 << 20, false, 2));
-        assert!(!wanted_for_mode(LOW + 0x10_0000, 64 << 20, false, 2));
+        assert!(!wanted_for_mode(TEST_HIGH + 0x10_0000, 512 << 10, true, 1));
+        assert!(wanted_for_mode(TEST_HIGH + 0x10_0000, 512 << 10, true, 2));
+        assert!(!wanted_for_mode(TEST_HIGH + 0x10_0000, 2 << 20, true, 2));
+        assert!(wanted_for_mode(TEST_HIGH + 0x10_0000, 16 << 20, false, 2));
+        assert!(!wanted_for_mode(TEST_HIGH + 0x10_0000, 64 << 20, false, 2));
         // Alias exclusion rejects overlapping ranges and cleans up cleanly.
-        let alias_at = (LOW + 0x4000_0000) as usize;
+        let alias_at = (TEST_HIGH + 0x4000_0000) as usize;
         exclude_alias(alias_at, 0x2_0000);
         assert!(!wanted_for_mode(alias_at as u64, 0x1_0000, false, 2));
         assert!(wanted_for_mode(alias_at as u64 + 0x4_0000, 0x1_0000, false, 2));

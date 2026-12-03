@@ -638,6 +638,7 @@ impl Ahead {
         std::mem::take(&mut self.ranges)
     }
 
+    #[cfg(test)]
     fn take_published(&mut self) -> Vec<(usize, usize)> {
         AHEAD_FAST.clear();
         self.take()
@@ -1157,7 +1158,10 @@ pub(crate) fn ask_ahead(ranges: &[(usize, usize)]) {
 }
 
 /// [`ask_ahead`]; `held`: the caller holds everything ([`Asking::hold_all`]).
-fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
+/// Runs the coalesced `ask_ahead` kernel queries without touching the journal,
+/// returning `(asked_page_ranges, written_pages)` so [`ask_once`] can combine
+/// ahead + rest into a single `journal_mut()` lock.
+fn ask_ahead_collect(ranges: &[(usize, usize)]) -> (Vec<(usize, usize)>, Vec<(usize, u16)>) {
     let mut pieces: Vec<(usize, usize)> = ranges
         .iter()
         // Not view memory known by its bits: the kernel would refuse the
@@ -1166,15 +1170,9 @@ fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
         .map(|&(start, end)| (start / PAGE, end.div_ceil(PAGE)))
         .collect();
     if pieces.len() < 2 {
-        return;
+        return (Vec::new(), Vec::new());
     }
     pieces.sort_unstable();
-    // The submission's one asking stands ([`ask_once`]): what it does not
-    // hold is left to `writes`.
-    if journal().kept {
-        return;
-    }
-    let _all = (!held).then(Asking::hold_all);
     let (mut asked, mut written) = (Vec::new(), Vec::new());
     let run_max = if spread() { (32 << 20) / PAGE } else { AHEAD_MAX };
     let res_aware = watch_reservation();
@@ -1206,6 +1204,20 @@ fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
     }) {
         asked.extend(a);
         written.extend(w);
+    }
+    (asked, written)
+}
+
+fn ask_ahead_held(ranges: &[(usize, usize)], held: bool) {
+    // The submission's one asking stands ([`ask_once`]): what it does not
+    // hold is left to `writes`.
+    if journal().kept {
+        return;
+    }
+    let _all = (!held).then(Asking::hold_all);
+    let (asked, written) = ask_ahead_collect(ranges);
+    if asked.is_empty() && written.is_empty() {
+        return;
     }
     note_hot(&written);
     if port_journal() {
@@ -1468,41 +1480,54 @@ pub(crate) fn ask_once(ranges: &[(usize, usize)]) {
     }
     let mut spent = crate::timeline::span("asking: ahead");
     ask_once_end();
-    // Both parts under one hold of everything: a second hold waited for the
-    // other threads' askings again (0.5 ms a time, run fills-ab3), and no
-    // other asking comes between the two parts.
+    // Both parts under one hold of everything and a single `journal_mut()`
+    // acquisition (avoiding 3x exclusive journal locks per submission).
     let _all = Asking::hold_all();
-    ask_ahead_held(ranges, true);
+    let (ahead, written) = ask_ahead_collect(ranges);
     spent.next("asking: the rest");
-    ask_rest(ranges, true);
+    ask_rest_with(ranges, ahead, written);
     spent.end();
 }
 
 /// [`ask_once`] after its [`ask_ahead`]: what that left to `writes`, and the
 /// asking stands.
+#[cfg(test)]
 fn ask_rest(ranges: &[(usize, usize)], held: bool) {
     let _all = (!held).then(Asking::hold_all);
-    let mut ahead = {
+    let ahead = {
         let mut j = journal_mut();
         j.ahead.take_published()
     };
+    ask_rest_with(ranges, ahead, Vec::new());
+}
+
+fn ask_rest_with(ranges: &[(usize, usize)], mut ahead: Vec<(usize, usize)>, mut written: Vec<(usize, u16)>) {
     // `ask_ahead` leaves a range that lies alone to `writes`, which asks
     // once per flush: with one asking for the submission that was every
     // such range asked again at each of its 70 flushes (run 76: 2,300
     // askings a frame with the switch on, as without it). They are asked
     // here, once; what is not write-watched stays with `writes`.
-    let mut written = Vec::new();
-    // Those not held by an asking ahead, each once.
-    let mut alone_ranges: Vec<(usize, usize)> = Vec::new();
+    // Deduplicate uncovered ranges in O(N log N) via sort + containment sweep
+    // instead of an O(N^2) linear scan over `alone_ranges`.
     let mut held_ahead = Ahead::new();
     held_ahead.set(std::mem::take(&mut ahead));
+    let mut raw_alone: Vec<(usize, usize)> = Vec::new();
     for &(start, end) in ranges {
         if start >= end || published(start, end) || refused_as_view(start, end) {
             continue;
         }
         let (first, last) = (start / PAGE, end.div_ceil(PAGE));
-        if !held_ahead.holds(first, last) && !alone_ranges.iter().any(|&(a, b)| a <= first && last <= b) {
+        if !held_ahead.holds(first, last) {
+            raw_alone.push((first, last));
+        }
+    }
+    raw_alone.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    let mut alone_ranges: Vec<(usize, usize)> = Vec::with_capacity(raw_alone.len());
+    let mut max_end = 0usize;
+    for (first, last) in raw_alone {
+        if last > max_end {
             alone_ranges.push((first, last));
+            max_end = last;
         }
     }
     let mut ahead = held_ahead.take();
@@ -4358,12 +4383,87 @@ pub fn title_memory_remapped(at: usize, len: usize) {
     open(&g, at, at.saturating_add(len));
 }
 
+/// Unmapped or freed title-memory address intervals queued for asynchronous
+/// eviction on the background sweep thread (`vesper-sweep`), kept under a
+/// leaf lock so `title_memory_unmapping` never contends with GPU locks.
+static UNMAPPED_RANGES: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+fn coalesce_intervals(ranges: &mut Vec<(u64, u64)>) {
+    if ranges.len() <= 1 {
+        return;
+    }
+    ranges.sort_unstable();
+    let mut out = 0usize;
+    for i in 1..ranges.len() {
+        let (s, e) = ranges[i];
+        if s <= ranges[out].1 {
+            ranges[out].1 = ranges[out].1.max(e);
+        } else {
+            out += 1;
+            ranges[out] = (s, e);
+        }
+    }
+    ranges.truncate(out + 1);
+}
+
+fn note_unmapped(at: usize, len: usize) {
+    const MAX_QUEUED: usize = 8192;
+    if len == 0 {
+        return;
+    }
+    let start = at as u64;
+    let end = at.saturating_add(len) as u64;
+    if end <= start {
+        return;
+    }
+    let mut queued = UNMAPPED_RANGES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(last) = queued.last_mut()
+        && start <= last.1
+        && end >= last.0
+    {
+        last.0 = last.0.min(start);
+        last.1 = last.1.max(end);
+        return;
+    }
+    if queued.len() >= MAX_QUEUED {
+        coalesce_intervals(&mut queued);
+        if queued.len() >= MAX_QUEUED {
+            return;
+        }
+    }
+    queued.push((start, end));
+}
+
+/// Drains coalesced, sorted `[start, end)` intervals of title memory that were
+/// unmapped or freed since the previous sweep.
+pub(crate) fn take_unmapped_ranges() -> Vec<(u64, u64)> {
+    let mut ranges = {
+        let mut queued = UNMAPPED_RANGES.lock().unwrap_or_else(|e| e.into_inner());
+        if queued.is_empty() {
+            return Vec::new();
+        }
+        std::mem::take(&mut *queued)
+    };
+    coalesce_intervals(&mut ranges);
+    ranges
+}
+
+/// True if `[start, end)` overlaps any sorted, disjoint interval in `ranges`.
+pub(crate) fn range_overlaps_sorted(ranges: &[(u64, u64)], start: u64, end: u64) -> bool {
+    if ranges.is_empty() || end <= start {
+        return false;
+    }
+    let idx = ranges.partition_point(|&(_, r_end)| r_end <= start);
+    idx < ranges.len() && ranges[idx].0 < end
+}
+
 /// The runtime is about to unmap title memory `[at, at + len)`: it is
 /// nothing of ours any more. Its protection goes with it. Until the change
 /// is done ([`Remapping`]) no refresh guards what is there: one that did
 /// before the unmapping would leave the address guarded, clean and known by
 /// its bits ([`PUBLISHED`]) with no view behind it.
 pub fn title_memory_unmapping(at: usize, len: usize) {
+    note_unmapped(at, len);
     invalidate_reservations(at, len);
     crate::texback::remapped(at, len);
     forget_views(at / BLOCK, at.saturating_add(len).div_ceil(BLOCK));
@@ -4391,6 +4491,9 @@ pub fn title_memory_unmapping(at: usize, len: usize) {
 /// was noted of its blocks (guarded, clean, absent) would be taken for true
 /// of the next memory at the address.
 pub fn title_memory_freed(at: usize, len: usize) {
+    if len != 0 {
+        note_unmapped(at, len);
+    }
     invalidate_reservations(at, len);
     if len != 0 {
         crate::inplace::views_gone(at, len);
@@ -7236,5 +7339,18 @@ mod reservation_tests {
 
         // SAFETY: test-owned VirtualAlloc block released before returning.
         unsafe { VirtualFree(at as *mut _, 0, MEM_RELEASE) };
+    }
+
+    #[test]
+    fn unmapped_intervals_coalesce_and_match_sorted_ranges() {
+        let mut ranges = vec![(0x3000, 0x4000), (0x1000, 0x2000), (0x2000, 0x2800), (0x1800, 0x2400)];
+        coalesce_intervals(&mut ranges);
+        assert_eq!(ranges, vec![(0x1000, 0x2800), (0x3000, 0x4000)]);
+        assert!(!range_overlaps_sorted(&ranges, 0x0, 0x1000));
+        assert!(range_overlaps_sorted(&ranges, 0x0f00, 0x1001));
+        assert!(range_overlaps_sorted(&ranges, 0x27ff, 0x2900));
+        assert!(!range_overlaps_sorted(&ranges, 0x2800, 0x3000));
+        assert!(range_overlaps_sorted(&ranges, 0x2900, 0x3100));
+        assert!(!range_overlaps_sorted(&ranges, 0x4000, 0x5000));
     }
 }

@@ -24,7 +24,7 @@ body:
     id: env
     attributes:
       label: Launcher Version, OS & Display
-      placeholder: "VesperLauncher v0.9.1 · Windows 11 24H2 · 2560x1440 @ 125% DPI (or 4K @ 150%)"
+      placeholder: "VesperLauncher v0.9.2 · Windows 11 24H2 · 2560x1440 @ 125% DPI (or 4K @ 150%)"
     validations:
       required: true
   - type: dropdown

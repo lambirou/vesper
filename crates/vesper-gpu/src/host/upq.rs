@@ -31,14 +31,19 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
-/// Whether it is on now (`VESPER_COPY_QUEUE=1`, or its phase of `VESPER_AB`).
+/// Whether it is on now (`VESPER_COPY_QUEUE=0` disables; defaults off on
+/// `Preset::Rx9070Xt` where a high-priority copy queue cross-fenced to a hung
+/// 3D queue can prevent WDDM TDR reset, and on otherwise; or its phase of `VESPER_AB`).
 pub(super) fn on() -> bool {
     #[cfg(feature = "diagnostics")]
     if let Some(on) = crate::ab::pick("VESPER_COPY_QUEUE") {
         return on;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VESPER_COPY_QUEUE").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| match std::env::var_os("VESPER_COPY_QUEUE") {
+        Some(v) => v != "0",
+        None => super::config::current().preset != super::config::Preset::Rx9070Xt,
+    })
 }
 
 /// The most bytes one submission sends this way; more go as before.

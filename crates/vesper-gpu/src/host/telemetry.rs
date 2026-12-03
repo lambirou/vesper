@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::ffi::CStr;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Instant;
 
@@ -14,6 +14,10 @@ use std::time::Instant;
 /// boot logos, loading screens, or menus (which typically submit 3–40 draws).
 const GAMEPLAY_DRAWS_MIN: u64 = 200;
 const GAMEPLAY_STREAK_MIN: u32 = 20;
+/// Confirmation streak after `CLoadingScreens::ms_Context` transitions from
+/// non-zero back to `0` so the initial 3D texture-upload burst and fading tip
+/// banner finish cleanly behind the Vesper loading overlay before handoff.
+const GAMEPLAY_STREAK_AFTER_TITLE_LOAD_MIN: u32 = 20;
 /// Consecutive low-draw frames required to treat the session as paused / in a menu.
 pub(crate) const MENU_PAUSE_STREAK_MIN: u32 = 6;
 /// Consecutive high-draw frames required to resume active 3D gameplay after a menu pause.
@@ -29,6 +33,11 @@ static GAMEPLAY_START: OnceLock<Instant> = OnceLock::new();
 static BENCH_MODE: AtomicBool = AtomicBool::new(false);
 static BENCH_SCENE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static BENCH_SCENE_ID: AtomicU32 = AtomicU32::new(0);
+static PLAY_LOADING_PEEKED: AtomicBool = AtomicBool::new(false);
+/// Verified pointer to the title's `CLoadingScreens::ms_Context` (`AtomicI32`), if attached.
+static TITLE_LOADING_CTX_PTR: AtomicUsize = AtomicUsize::new(0);
+static TITLE_LOADING_SEEN_NONZERO: AtomicBool = AtomicBool::new(false);
+static TITLE_LOADING_LAST_CTX: AtomicI32 = AtomicI32::new(-1);
 static BENCH_SHOT_PENDING: AtomicBool = AtomicBool::new(false);
 static BENCH_SHOT_QUEUE: OnceLock<Mutex<VecDeque<PathBuf>>> = OnceLock::new();
 static BENCH_SHOT_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
@@ -359,6 +368,42 @@ fn bench_status_lock() -> &'static Mutex<BenchStatus> {
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
+fn step_gameplay_detector_with_min(
+    draws_total: u64,
+    now: Instant,
+    last_total: &AtomicU64,
+    streak: &AtomicU32,
+    in_gameplay: &AtomicBool,
+    started_at: &OnceLock<Instant>,
+    streak_min: u32,
+    title_loading_active: bool,
+) -> bool {
+    if in_gameplay.load(Ordering::Acquire) {
+        return false;
+    }
+    let prev = last_total.swap(draws_total, Ordering::AcqRel);
+    if title_loading_active {
+        streak.store(0, Ordering::Release);
+        return false;
+    }
+    if prev == u64::MAX {
+        return false;
+    }
+    let delta = draws_total.saturating_sub(prev);
+    if delta >= GAMEPLAY_DRAWS_MIN {
+        if streak.fetch_add(1, Ordering::AcqRel) + 1 >= streak_min {
+            started_at.get_or_init(|| now);
+            return !in_gameplay.swap(true, Ordering::AcqRel);
+        }
+    } else {
+        streak.store(0, Ordering::Release);
+    }
+    false
+}
+
+#[cfg(test)]
+#[inline]
 fn step_gameplay_detector(
     draws_total: u64,
     now: Instant,
@@ -367,23 +412,16 @@ fn step_gameplay_detector(
     in_gameplay: &AtomicBool,
     started_at: &OnceLock<Instant>,
 ) -> bool {
-    if in_gameplay.load(Ordering::Acquire) {
-        return false;
-    }
-    let prev = last_total.swap(draws_total, Ordering::AcqRel);
-    if prev == u64::MAX {
-        return false;
-    }
-    let delta = draws_total.saturating_sub(prev);
-    if delta >= GAMEPLAY_DRAWS_MIN {
-        if streak.fetch_add(1, Ordering::AcqRel) + 1 >= GAMEPLAY_STREAK_MIN {
-            started_at.get_or_init(|| now);
-            return !in_gameplay.swap(true, Ordering::AcqRel);
-        }
-    } else {
-        streak.store(0, Ordering::Release);
-    }
-    false
+    step_gameplay_detector_with_min(
+        draws_total,
+        now,
+        last_total,
+        streak,
+        in_gameplay,
+        started_at,
+        GAMEPLAY_STREAK_MIN,
+        false,
+    )
 }
 
 #[inline]
@@ -407,8 +445,51 @@ fn step_active_gameplay(delta: u64, active_now: &AtomicBool, resume_streak: &Ato
     }
 }
 
+/// Registers a verified pointer to the title's in-memory loading-screen context
+/// global (`0` = inactive, non-zero = active boot/landing/slideshow/transition).
+///
+/// # Safety
+/// `ptr` must remain valid for the lifetime of the process (mapped title `.data`).
+#[inline]
+pub unsafe fn register_title_loading_context(ptr: *const AtomicI32) {
+    TITLE_LOADING_CTX_PTR.store(ptr as usize, Ordering::Release);
+}
+
+/// Reads the title's in-memory loading-screen context if verified and attached.
+/// Logs state transitions once so boot telemetry records exact stage timings.
+#[inline]
+pub fn title_loading_context() -> Option<i32> {
+    let ptr = TITLE_LOADING_CTX_PTR.load(Ordering::Acquire);
+    if ptr == 0 {
+        return None;
+    }
+    // SAFETY: registered by `vesper_loader::loading_screen::attach` for a mapped title image.
+    let ctx = unsafe { &*(ptr as *const AtomicI32) }.load(Ordering::Relaxed);
+    if ctx != 0 {
+        TITLE_LOADING_SEEN_NONZERO.store(true, Ordering::Release);
+    }
+    let prev = TITLE_LOADING_LAST_CTX.swap(ctx, Ordering::Relaxed);
+    if prev != ctx {
+        tracing::info!(
+            prev_ctx = prev,
+            ctx,
+            presented = PRESENTED_FRAMES.load(Ordering::Relaxed),
+            in_gameplay = IN_GAMEPLAY.load(Ordering::Relaxed),
+            "title loading context changed"
+        );
+    }
+    Some(ctx)
+}
+
+/// True when the verified title loading-screen context is currently non-zero.
+#[inline]
+pub fn title_loading_active() -> bool {
+    title_loading_context().is_some_and(|ctx| ctx != 0)
+}
+
 #[inline]
 fn observe_gameplay_draws(draws_total: u64) {
+    let title_loading = title_loading_active();
     if IN_GAMEPLAY.load(Ordering::Acquire) {
         let prev = LAST_DRAWS_TOTAL.swap(draws_total, Ordering::AcqRel);
         if prev != u64::MAX {
@@ -421,21 +502,29 @@ fn observe_gameplay_draws(draws_total: u64) {
         }
         return;
     }
+    let streak_min = if TITLE_LOADING_SEEN_NONZERO.load(Ordering::Acquire) {
+        GAMEPLAY_STREAK_AFTER_TITLE_LOAD_MIN
+    } else {
+        GAMEPLAY_STREAK_MIN
+    };
     let now = Instant::now();
-    if step_gameplay_detector(
+    if step_gameplay_detector_with_min(
         draws_total,
         now,
         &LAST_DRAWS_TOTAL,
         &GAMEPLAY_STREAK,
         &IN_GAMEPLAY,
         &GAMEPLAY_START,
+        streak_min,
+        title_loading,
     ) {
         GAMEPLAY_ACTIVE_NOW.store(true, Ordering::Release);
         LOW_DRAWS_STREAK.store(0, Ordering::Release);
         GAMEPLAY_STREAK.store(0, Ordering::Release);
         tracing::info!(
-            streak = GAMEPLAY_STREAK_MIN,
+            streak = streak_min,
             min_draws = GAMEPLAY_DRAWS_MIN,
+            title_load_verified = TITLE_LOADING_SEEN_NONZERO.load(Ordering::Acquire),
             "benchmark gameplay phase started"
         );
     }
@@ -448,12 +537,16 @@ pub fn in_gameplay() -> bool {
 }
 
 /// Whether 3D gameplay is currently active (true once [`in_gameplay`] latches,
-/// pausing during in-game / escape menus and resuming when 3D draws return).
+/// pausing during in-game / escape menus or mid-session loading screens and
+/// resuming when 3D draws return).
 /// When an automated multi-scene benchmark is active (`set_bench_mode(true)`),
 /// this is gated directly by the active scene window so loading/streaming
 /// transitions never pollute telemetry or hitch captures.
 #[inline]
 pub fn in_active_gameplay() -> bool {
+    if title_loading_active() {
+        return false;
+    }
     if BENCH_MODE.load(Ordering::Acquire) {
         return BENCH_SCENE_ACTIVE.load(Ordering::Acquire)
             && GAMEPLAY_ACTIVE_NOW.load(Ordering::Acquire);
@@ -492,23 +585,127 @@ pub fn bench_loading_active() -> bool {
     BENCH_MODE.load(Ordering::Acquire) && !BENCH_SCENE_ACTIVE.load(Ordering::Acquire)
 }
 
-/// Whether the Vesper Data-Streaming loading screen is enabled (`VESPER_LOADING_SCREEN=0` disables).
+/// Presentation mode for Vesper's boot/streaming overlay during normal Play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayLoadingMode {
+    /// Disabled (gameplay already active, benchmark owns loading, or `VESPER_LOADING_SCREEN=0`).
+    Off,
+    /// Full-screen opaque Vesper loading cover + audio mute (default when `VESPER_SKIP_INTRO=1`).
+    FullScreen,
+    /// Compact corner streaming widget over stock intro/slideshows with audio untouched
+    /// (default when `VESPER_SKIP_INTRO` is off so cutscenes & manual prompts remain visible).
+    Corner,
+}
+
+fn resolve_play_loading_mode(
+    loading_screen_env: Option<&str>,
+    skip_intro_env: Option<&str>,
+) -> PlayLoadingMode {
+    if let Some(raw) = loading_screen_env.map(str::trim).filter(|s| !s.is_empty()) {
+        if raw == "0" || raw.eq_ignore_ascii_case("false") || raw.eq_ignore_ascii_case("off") {
+            return PlayLoadingMode::Off;
+        }
+        if raw.eq_ignore_ascii_case("corner")
+            || raw.eq_ignore_ascii_case("compact")
+            || raw.eq_ignore_ascii_case("mini")
+        {
+            return PlayLoadingMode::Corner;
+        }
+        if raw == "1"
+            || raw.eq_ignore_ascii_case("true")
+            || raw.eq_ignore_ascii_case("on")
+            || raw.eq_ignore_ascii_case("full")
+            || raw.eq_ignore_ascii_case("fullscreen")
+        {
+            return PlayLoadingMode::FullScreen;
+        }
+    }
+    let skip_intro = skip_intro_env
+        .map(str::trim)
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    if skip_intro {
+        PlayLoadingMode::FullScreen
+    } else {
+        PlayLoadingMode::Corner
+    }
+}
+
 #[inline]
-fn play_loading_screen_enabled() -> bool {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        !std::env::var("VESPER_LOADING_SCREEN").is_ok_and(|v| {
-            let t = v.trim();
-            t == "0" || t.eq_ignore_ascii_case("false") || t.eq_ignore_ascii_case("off")
-        })
+fn configured_play_loading_mode() -> PlayLoadingMode {
+    static MODE: OnceLock<PlayLoadingMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let loading_env = std::env::var("VESPER_LOADING_SCREEN").ok();
+        let skip_env = std::env::var("VESPER_SKIP_INTRO").ok();
+        resolve_play_loading_mode(loading_env.as_deref(), skip_env.as_deref())
     })
 }
 
+/// Active boot/streaming overlay mode during a normal Play launch
+/// (transitions permanently to [`PlayLoadingMode::Off`] once 3D gameplay latches).
+#[inline]
+pub fn play_loading_mode() -> PlayLoadingMode {
+    if in_gameplay() || bench_loading_active() {
+        PlayLoadingMode::Off
+    } else {
+        configured_play_loading_mode()
+    }
+}
+
 /// True while booting / streaming world assets during a normal Play launch
-/// (dismisses permanently the exact frame 3D gameplay latches).
+/// in either full-screen or compact corner mode.
 #[inline]
 pub fn play_loading_active() -> bool {
-    !in_gameplay() && !bench_loading_active() && play_loading_screen_enabled()
+    play_loading_mode() != PlayLoadingMode::Off
+}
+
+/// True when the full-screen opaque Vesper loading cover is active during Play boot.
+#[inline]
+pub fn play_loading_fullscreen() -> bool {
+    play_loading_mode() == PlayLoadingMode::FullScreen
+}
+
+/// Records whether the user toggled F3 Peek/Hide during the normal Play loading overlay.
+#[inline]
+pub fn set_play_loading_peeked(peeked: bool) {
+    PLAY_LOADING_PEEKED.store(peeked, Ordering::Release);
+}
+
+/// True when the user toggled F3 Peek/Hide during the normal Play loading overlay.
+#[inline]
+pub fn play_loading_peeked() -> bool {
+    PLAY_LOADING_PEEKED.load(Ordering::Acquire)
+}
+
+static STREAM_DIAG_ENABLED: AtomicBool = AtomicBool::new(false);
+static STREAM_DIAG_INIT: OnceLock<()> = OnceLock::new();
+
+#[inline]
+fn init_stream_diag() {
+    STREAM_DIAG_INIT.get_or_init(|| {
+        let on = std::env::var("VESPER_STREAM_DIAG")
+            .ok()
+            .is_some_and(|v| {
+                let t = v.trim();
+                t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("on")
+            });
+        if on {
+            STREAM_DIAG_ENABLED.store(true, Ordering::Release);
+        }
+    });
+}
+
+/// True when the live in-game DirectStorage / streaming diagnostics widget is enabled.
+#[inline]
+pub fn stream_diag_enabled() -> bool {
+    init_stream_diag();
+    STREAM_DIAG_ENABLED.load(Ordering::Acquire)
+}
+
+/// Enables or disables the live in-game DirectStorage / streaming diagnostics widget.
+#[inline]
+pub fn set_stream_diag_enabled(enabled: bool) {
+    init_stream_diag();
+    STREAM_DIAG_ENABLED.store(enabled, Ordering::Release);
 }
 
 static STREAM_BYTES_READ: AtomicU64 = AtomicU64::new(0);
@@ -516,36 +713,110 @@ static STREAM_READS_DONE: AtomicU64 = AtomicU64::new(0);
 static STREAM_FILES_OPENED: AtomicU64 = AtomicU64::new(0);
 static STREAM_BOOT_START: OnceLock<Instant> = OnceLock::new();
 static STREAM_LAST_ARCHIVE: OnceLock<Mutex<String>> = OnceLock::new();
+static STREAM_FEED: OnceLock<Mutex<StreamFeed>> = OnceLock::new();
+
+const STREAM_FEED_CAPACITY: usize = 10;
+
+/// Live per-archive DirectStorage activity row for streaming diagnostics.
+#[derive(Clone, Debug)]
+pub(crate) struct StreamArchiveEntry {
+    pub archive: String,
+    pub total_bytes: u64,
+    pub last_bytes: u64,
+    pub reads: u64,
+    pub last_at: Instant,
+}
+
+#[derive(Default)]
+struct StreamFeed {
+    entries: Vec<StreamArchiveEntry>,
+}
+
+impl StreamFeed {
+    fn record(&mut self, archive: &str, bytes: u64, now: Instant) {
+        if let Some(pos) = self.entries.iter().position(|e| e.archive == archive) {
+            let mut entry = self.entries.remove(pos);
+            entry.total_bytes = entry.total_bytes.saturating_add(bytes);
+            if bytes > 0 {
+                entry.last_bytes = bytes;
+                entry.reads = entry.reads.saturating_add(1);
+            }
+            entry.last_at = now;
+            self.entries.insert(0, entry);
+            return;
+        }
+        if self.entries.len() >= STREAM_FEED_CAPACITY {
+            self.entries.pop();
+        }
+        self.entries.insert(
+            0,
+            StreamArchiveEntry {
+                archive: archive.to_owned(),
+                total_bytes: bytes,
+                last_bytes: bytes,
+                reads: u64::from(bytes > 0),
+                last_at: now,
+            },
+        );
+    }
+
+    fn top(&self, limit: usize) -> Vec<StreamArchiveEntry> {
+        self.entries.iter().take(limit).cloned().collect()
+    }
+}
 
 fn stream_last_archive_lock() -> &'static Mutex<String> {
     STREAM_LAST_ARCHIVE.get_or_init(|| Mutex::new(String::new()))
 }
 
-/// Records a DirectStorage archive/file open for the live loading screen.
+fn stream_feed_lock() -> &'static Mutex<StreamFeed> {
+    STREAM_FEED.get_or_init(|| Mutex::new(StreamFeed::default()))
+}
+
+/// Records a DirectStorage archive/file open for the live loading screen & diagnostics feed.
 pub fn record_dstorage_open(archive: &str) {
-    let _ = STREAM_BOOT_START.get_or_init(Instant::now);
+    let now = Instant::now();
+    let _ = STREAM_BOOT_START.get_or_init(|| now);
     STREAM_FILES_OPENED.fetch_add(1, Ordering::Relaxed);
-    if !archive.is_empty()
-        && let Ok(mut last) = stream_last_archive_lock().try_lock()
-    {
-        last.clear();
-        last.push_str(archive);
+    if !archive.is_empty() {
+        if let Ok(mut last) = stream_last_archive_lock().try_lock() {
+            last.clear();
+            last.push_str(archive);
+        }
+        if (!in_gameplay() || stream_diag_enabled())
+            && let Ok(mut feed) = stream_feed_lock().try_lock()
+        {
+            feed.record(archive, 0, now);
+        }
     }
 }
 
-/// Records completed DirectStorage read bytes (lock-free fast path during gameplay).
+/// Records completed DirectStorage read bytes (lock-free fast path during gameplay
+/// unless live streaming diagnostics are toggled on).
 pub fn record_dstorage_read(archive: &str, bytes: u64) {
     let _ = STREAM_BOOT_START.get_or_init(Instant::now);
     STREAM_BYTES_READ.fetch_add(bytes, Ordering::Relaxed);
     STREAM_READS_DONE.fetch_add(1, Ordering::Relaxed);
-    if !in_gameplay()
-        && !archive.is_empty()
-        && let Ok(mut last) = stream_last_archive_lock().try_lock()
-        && *last != archive
-    {
-        last.clear();
-        last.push_str(archive);
+    let track = !in_gameplay() || stream_diag_enabled();
+    if track && !archive.is_empty() {
+        if let Ok(mut last) = stream_last_archive_lock().try_lock()
+            && *last != archive
+        {
+            last.clear();
+            last.push_str(archive);
+        }
+        if let Ok(mut feed) = stream_feed_lock().try_lock() {
+            feed.record(archive, bytes, Instant::now());
+        }
     }
+}
+
+/// Returns the most recently active DirectStorage archives (up to `limit`).
+pub(crate) fn recent_stream_archives(limit: usize) -> Vec<StreamArchiveEntry> {
+    stream_feed_lock()
+        .try_lock()
+        .map(|f| f.top(limit))
+        .unwrap_or_default()
 }
 
 /// Live data-streaming & pipeline loading snapshot for the Vesper loading overlay.
@@ -1145,5 +1416,94 @@ mod tests {
         }
         step(5000, &mut total);
         assert!(active_now.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn title_loading_screen_blocks_early_gameplay_latch_even_with_heavy_3d_draws() {
+        let last = AtomicU64::new(u64::MAX);
+        let streak = AtomicU32::new(0);
+        let in_gp = AtomicBool::new(false);
+        let started = OnceLock::new();
+        let t0 = Instant::now();
+        let mut total = 0u64;
+
+        // First frame seeds baseline.
+        assert!(!step_gameplay_detector_with_min(
+            total,
+            t0,
+            &last,
+            &streak,
+            &in_gp,
+            &started,
+            GAMEPLAY_STREAK_AFTER_TITLE_LOAD_MIN,
+            true,
+        ));
+
+        // 40 frames of 15,000 draws/frame while the title's slideshow is still up
+        // must NOT latch gameplay prematurely.
+        for _ in 0..40 {
+            total += 15_000;
+            assert!(!step_gameplay_detector_with_min(
+                total,
+                t0,
+                &last,
+                &streak,
+                &in_gp,
+                &started,
+                GAMEPLAY_STREAK_AFTER_TITLE_LOAD_MIN,
+                true,
+            ));
+            assert!(!in_gp.load(Ordering::Acquire));
+        }
+
+        // Once the title clears ms_Context == 0, sustained 3D frames latch cleanly.
+        for i in 1..=GAMEPLAY_STREAK_AFTER_TITLE_LOAD_MIN {
+            total += 8_000;
+            let transitioned = step_gameplay_detector_with_min(
+                total,
+                t0,
+                &last,
+                &streak,
+                &in_gp,
+                &started,
+                GAMEPLAY_STREAK_AFTER_TITLE_LOAD_MIN,
+                false,
+            );
+            assert_eq!(transitioned, i == GAMEPLAY_STREAK_AFTER_TITLE_LOAD_MIN);
+        }
+        assert!(in_gp.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn play_loading_mode_resolves_skip_intro_and_overrides() {
+        // Default: Skip Intro ON -> FullScreen; Skip Intro OFF -> Corner
+        assert_eq!(resolve_play_loading_mode(None, Some("1")), PlayLoadingMode::FullScreen);
+        assert_eq!(resolve_play_loading_mode(None, Some("true")), PlayLoadingMode::FullScreen);
+        assert_eq!(resolve_play_loading_mode(None, None), PlayLoadingMode::Corner);
+        assert_eq!(resolve_play_loading_mode(None, Some("0")), PlayLoadingMode::Corner);
+        // Explicit VESPER_LOADING_SCREEN overrides
+        assert_eq!(resolve_play_loading_mode(Some("0"), Some("1")), PlayLoadingMode::Off);
+        assert_eq!(resolve_play_loading_mode(Some("off"), Some("1")), PlayLoadingMode::Off);
+        assert_eq!(resolve_play_loading_mode(Some("corner"), Some("1")), PlayLoadingMode::Corner);
+        assert_eq!(resolve_play_loading_mode(Some("compact"), Some("1")), PlayLoadingMode::Corner);
+        assert_eq!(resolve_play_loading_mode(Some("1"), None), PlayLoadingMode::FullScreen);
+        assert_eq!(resolve_play_loading_mode(Some("full"), Some("0")), PlayLoadingMode::FullScreen);
+    }
+
+    #[test]
+    fn stream_feed_coalesces_archives_and_orders_most_recent_first() {
+        let mut feed = StreamFeed::default();
+        let t0 = Instant::now();
+        feed.record("common.rpf", 64 * 1024, t0);
+        feed.record("levels.rpf", 256 * 1024, t0);
+        feed.record("common.rpf", 128 * 1024, t0);
+        let top = feed.top(5);
+        assert_eq!(top.len(), 2);
+        assert_eq!(top[0].archive, "common.rpf");
+        assert_eq!(top[0].total_bytes, 192 * 1024);
+        assert_eq!(top[0].last_bytes, 128 * 1024);
+        assert_eq!(top[0].reads, 2);
+        assert_eq!(top[1].archive, "levels.rpf");
+        assert_eq!(top[1].total_bytes, 256 * 1024);
     }
 }

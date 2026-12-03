@@ -450,6 +450,9 @@ pub(crate) struct Shadow {
     card: Option<Card>,
     /// A window of title memory outside buffers, not a title buffer's copy.
     window: bool,
+    /// Backed by [`BY_ADDRESS_CARD_BYTES`] (`owned_by_address` / `by_address`)
+    /// rather than [`WINDOW_CARD_BYTES`].
+    by_address: bool,
     /// Of a copy with two sides: only the dwords the title changed go up,
     /// as with [`send_changed`] ([`by_address`]).
     changes_only: std::sync::atomic::AtomicBool,
@@ -646,7 +649,7 @@ static BY_ADDRESS_CARD_BYTES: AtomicU64 = AtomicU64::new(0);
 /// Local-VRAM buffer breakdown for the HUD: `[card_buffers_and_windows, bvh_arenas]`.
 pub(crate) fn vram_breakdown() -> [u64; 2] {
     let bvh = BY_ADDRESS_CARD_BYTES.load(Ordering::Relaxed);
-    let win = WINDOW_CARD_BYTES.load(Ordering::Relaxed).saturating_sub(bvh);
+    let win = WINDOW_CARD_BYTES.load(Ordering::Relaxed);
     let buf = CARD_BYTES[0].load(Ordering::Relaxed)
         + CARD_BYTES[1].load(Ordering::Relaxed)
         + win
@@ -723,6 +726,7 @@ pub(crate) static CARD_STATS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 pub(crate) fn live_span_bytes() -> u64 {
     CARD_BYTES[0].load(Ordering::Relaxed)
         + WINDOW_CARD_BYTES.load(Ordering::Relaxed)
+        + BY_ADDRESS_CARD_BYTES.load(Ordering::Relaxed)
         + WINDOW_MAPPED_BYTES.load(Ordering::Relaxed)
 }
 
@@ -736,6 +740,7 @@ pub(crate) fn card_stats() -> [u64; 10] {
     out[7] = CARDED.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|w| w.strong_count() > 0).count() as u64;
     out[8] = CARD_BYTES[0].load(Ordering::Relaxed)
         + WINDOW_CARD_BYTES.load(Ordering::Relaxed)
+        + BY_ADDRESS_CARD_BYTES.load(Ordering::Relaxed)
         + WINDOW_MAPPED_BYTES.load(Ordering::Relaxed);
     out[9] = CARD_BYTES[1].load(Ordering::Relaxed);
     out
@@ -1176,6 +1181,7 @@ pub(crate) fn stale_pages(most: usize, say: &mut dyn FnMut(&Shadow, usize, usize
                 continue;
             }
             done += hi - lo;
+            shadow.ensure_plain_committed(lo - start, hi - lo);
             // SAFETY: inside the mapping; nothing is in the air and the
             // submission lock is held.
             let held = unsafe { std::slice::from_raw_parts(shadow.data.add(lo - start).cast_const(), hi - lo) };
@@ -2300,9 +2306,20 @@ fn spin(there: impl Fn() -> bool) {
     }
 }
 
-/// How many threads are kept for [`wide`].
+/// How many threads are kept for [`wide`] / [`EachPool`] (`VESPER_WIDE_THREADS`;
+/// defaults to `(cores / 2).clamp(4, 8)` so multi-core CPUs don't under-feed
+/// parallel buffer/texture refreshes).
 fn wide_threads() -> usize {
-    std::thread::available_parallelism().map_or(4, |n| n.get() / 4).clamp(2, 6)
+    static COUNT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *COUNT.get_or_init(|| {
+        std::env::var("VESPER_WIDE_THREADS")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map_or_else(
+                || std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(4, 8),
+                |n| n.clamp(2, 16),
+            )
+    })
 }
 
 fn workers() -> &'static Workers {
@@ -2419,36 +2436,45 @@ struct EachWork(*const (dyn Fn(usize) + Sync));
 unsafe impl Send for EachWork {}
 
 impl EachPool {
+    fn spawn_pool(prefix: &'static str, threads: usize) -> &'static EachPool {
+        let pool: &'static EachPool = Box::leak(Box::new(EachPool {
+            state: Mutex::new(EachState {
+                work: None,
+                count: 0,
+                single: 0,
+                chunk: 1,
+                running: 0,
+                panicked: false,
+            }),
+            more: std::sync::Condvar::new(),
+            idle: std::sync::Condvar::new(),
+            turn: Mutex::new(()),
+            next: std::sync::atomic::AtomicUsize::new(0),
+            active: std::sync::atomic::AtomicBool::new(false),
+            threads,
+        }));
+        for i in 1..threads {
+            let _ = std::thread::Builder::new()
+                .name(format!("{prefix}-{i}"))
+                .spawn(move || {
+                    crate::cores::keep_helper_on_fast_cores("vesper-wide");
+                    pool.help();
+                });
+        }
+        pool
+    }
+
     fn get() -> &'static EachPool {
         static POOL: std::sync::OnceLock<&'static EachPool> = std::sync::OnceLock::new();
-        POOL.get_or_init(|| {
-            let threads = wide_threads() + 1;
-            let pool: &'static EachPool = Box::leak(Box::new(EachPool {
-                state: Mutex::new(EachState {
-                    work: None,
-                    count: 0,
-                    single: 0,
-                    chunk: 1,
-                    running: 0,
-                    panicked: false,
-                }),
-                more: std::sync::Condvar::new(),
-                idle: std::sync::Condvar::new(),
-                turn: Mutex::new(()),
-                next: std::sync::atomic::AtomicUsize::new(0),
-                active: std::sync::atomic::AtomicBool::new(false),
-                threads,
-            }));
-            for i in 1..threads {
-                let _ = std::thread::Builder::new()
-                    .name(format!("vesper-wide-each-{i}"))
-                    .spawn(move || {
-                        crate::cores::keep_helper_on_fast_cores("vesper-wide");
-                        pool.help();
-                    });
-            }
-            pool
-        })
+        POOL.get_or_init(|| Self::spawn_pool("vesper-wide-each", wide_threads() + 1))
+    }
+
+    /// Secondary pool used by nested parallel work (such as [`Shadow::take_all`]
+    /// invoked from inside `Batch::refresh_spans`'s outer `wide_each_split`),
+    /// avoiding `EachPool::turn.try_lock()` fallback to single-threaded copies.
+    fn nested() -> &'static EachPool {
+        static POOL: std::sync::OnceLock<&'static EachPool> = std::sync::OnceLock::new();
+        POOL.get_or_init(|| Self::spawn_pool("vesper-wide-sub", (wide_threads() / 2).clamp(2, 4) + 1))
     }
 
     fn help(&self) {
@@ -2570,6 +2596,12 @@ pub(crate) fn wide_each(n: usize, work: impl Fn(usize) + Send + Sync) {
 /// heterogeneous items such as texture refreshes) and `single..n` in chunks.
 pub(crate) fn wide_each_split(single: usize, n: usize, work: impl Fn(usize) + Send + Sync) {
     EachPool::get().each_split(single, n, &work);
+}
+
+/// Nested parallel `each` using [`EachPool::nested`] so large copy refreshes
+/// inside an outer [`wide_each_split`] still fan out across workers.
+fn wide_each_nested(n: usize, work: impl Fn(usize) + Send + Sync) {
+    EachPool::nested().each_split(0, n, &work);
 }
 
 /// About this many bytes to a piece of work for [`wide`].
@@ -3621,11 +3653,14 @@ impl Drop for Shadow {
             KEPT_BYTES.fetch_sub(self.len, Ordering::Relaxed);
         }
         let window = self.window;
+        let by_address = self.by_address;
         if self.mapped {
             WINDOW_MAPPED_BYTES.fetch_sub(self.len, Ordering::Relaxed);
         }
         if let Some(card) = &mut self.card {
-            if window {
+            if by_address {
+                BY_ADDRESS_CARD_BYTES.fetch_sub(card.size, Ordering::Relaxed);
+            } else if window {
                 WINDOW_CARD_BYTES.fetch_sub(card.size, Ordering::Relaxed);
             } else {
                 CARD_BYTES[0].fetch_sub(card.size, Ordering::Relaxed);
@@ -4072,7 +4107,6 @@ pub(crate) fn let_go_idle() {
     };
     if !gone.is_empty() {
         LOOSE_CHANGED.fetch_add(1, Ordering::SeqCst);
-        crate::descriptor::host::bump_list_views_gen();
         let (went, bytes) = (gone.len(), gone.iter().map(|s| s.len).sum::<u64>());
         crate::host::trail(|| {
             format!("sweep: {went} host copies of windows of title memory let go ({} KiB), held by no list and no slot", bytes >> 10)
@@ -4084,6 +4118,88 @@ pub(crate) fn let_go_idle() {
         // Nothing runs now and nothing names it: freed at once unless a
         // submission is running after all.
         crate::host::retire(shadow);
+    }
+    // Also sweep idle unreferenced exact-view copies (`shadow::exact`) so
+    // single-view `shared_buffer` allocations do not linger below `MANY`.
+    let gone_exact: Vec<Arc<Shadow>> = {
+        let mut guard = EXACT.lock().unwrap_or_else(|e| e.into_inner());
+        let map = &mut guard.1;
+        if map.is_empty() {
+            Vec::new()
+        } else {
+            let mut drop_keys = Vec::new();
+            for (&key, (s, _)) in map.iter() {
+                let used = s.used.load(Ordering::Relaxed);
+                if Arc::strong_count(s) == 1
+                    && crate::host::long_ago(used, idle_ms, IDLE_FRAMES)
+                    && crate::host::references(&s.buffer) == 1
+                {
+                    drop_keys.push(key);
+                }
+            }
+            drop_keys.into_iter().filter_map(|k| map.remove(&k).map(|(s, _)| s)).collect()
+        }
+    };
+    if !gone_exact.is_empty() {
+        for shadow in gone_exact {
+            LET_GO[0].fetch_add(1, Ordering::Relaxed);
+            LET_GO[1].fetch_add(shadow.len, Ordering::Relaxed);
+            crate::host::retire(shadow);
+        }
+    }
+}
+
+/// Immediately evicts unreferenced loose and exact-view shadow copies whose
+/// title-memory span overlaps any unmapped/freed interval in `ranges`
+/// (sorted, disjoint `[start, end)`), without waiting for the idle timeout.
+pub(crate) fn evict_unmapped(ranges: &[(u64, u64)]) {
+    if ranges.is_empty() {
+        return;
+    }
+    let gone_loose: Vec<Arc<Shadow>> = {
+        let mut map = LOOSE.write().unwrap_or_else(|e| e.into_inner());
+        if map.is_empty() {
+            Vec::new()
+        } else {
+            let mut keys = Vec::new();
+            for (&key, s) in map.iter() {
+                if crate::watch::range_overlaps_sorted(ranges, s.start, s.start.saturating_add(s.len))
+                    && Arc::strong_count(s) == 1
+                    && crate::host::references(&s.buffer) == 1
+                {
+                    keys.push(key);
+                }
+            }
+            keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+        }
+    };
+    let gone_exact: Vec<Arc<Shadow>> = {
+        let mut guard = EXACT.lock().unwrap_or_else(|e| e.into_inner());
+        let map = &mut guard.1;
+        if map.is_empty() {
+            Vec::new()
+        } else {
+            let mut keys = Vec::new();
+            for (&key, (s, _)) in map.iter() {
+                if crate::watch::range_overlaps_sorted(ranges, s.start, s.start.saturating_add(s.len))
+                    && Arc::strong_count(s) == 1
+                    && crate::host::references(&s.buffer) == 1
+                {
+                    keys.push(key);
+                }
+            }
+            keys.into_iter().filter_map(|k| map.remove(&k).map(|(s, _)| s)).collect()
+        }
+    };
+    if !gone_loose.is_empty() {
+        LOOSE_CHANGED.fetch_add(1, Ordering::SeqCst);
+    }
+    if !gone_loose.is_empty() || !gone_exact.is_empty() {
+        for shadow in gone_loose.into_iter().chain(gone_exact) {
+            LET_GO[0].fetch_add(1, Ordering::Relaxed);
+            LET_GO[1].fetch_add(shadow.len, Ordering::Relaxed);
+            crate::host::retire(shadow);
+        }
     }
 }
 
@@ -4347,6 +4463,7 @@ impl Shadow {
             },
             card: None,
             window: false,
+            by_address: false,
             changes_only: Default::default(),
             mapped: false,
             place: None,
@@ -5038,6 +5155,7 @@ impl Shadow {
             // bytes for the title's.
             let merging = self.merging.write().unwrap_or_else(|e| e.into_inner());
             let mut before = self.before.lock().unwrap_or_else(|e| e.into_inner());
+            self.ensure_plain_committed(a.saturating_sub(start), e.saturating_sub(a));
             let held = if self.card.is_some() {
                 self.data as usize
             } else {
@@ -5416,6 +5534,7 @@ impl Shadow {
         static DIFFERING: Mutex<Option<std::collections::HashMap<usize, u32>>> = Mutex::new(None);
         static SAID: AtomicU64 = AtomicU64::new(0);
         let start = self.start as usize;
+        self.ensure_plain_committed(from - start, to - from);
         let mut title = [0u8; SAMPLE];
         let mut at = from;
         while at < to {
@@ -5545,8 +5664,8 @@ impl Shadow {
             }
         }
         let this = std::ptr::from_ref(self) as usize;
-        wide_each(parts.len(), move |i| {
-            // SAFETY: `wide_each` returns when every part is done, before
+        wide_each_nested(parts.len(), move |i| {
+            // SAFETY: `wide_each_nested` returns when every part is done, before
             // the borrow of `self` ends. The parts lie apart.
             let this = unsafe { &*(this as *const Shadow) };
             let (from, to, known) = parts[i];
@@ -5606,6 +5725,7 @@ impl Shadow {
                     self.copy(from, to);
                     continue;
                 }
+                self.ensure_plain_committed(from - start, to - from);
                 title.resize(to - from, 0);
                 // (Pages that are not there read as zeros.)
                 crate::host::copy_mapped(title.as_mut_ptr(), from as *const u8, to - from, false);
@@ -5645,8 +5765,10 @@ impl Shadow {
             }
             return self.copy(from, to);
         };
-        let whole = !known && card.before.lock().unwrap_or_else(|e| e.into_inner()).is_none();
+        let whole = (!known || card.plain.as_ref().is_some_and(|p| p.was_decommitted()))
+            && card.before.lock().unwrap_or_else(|e| e.into_inner()).is_none();
         let start = self.start as usize;
+        self.ensure_plain_committed(from - start, to - from);
         TITLE.with_borrow_mut(|title| {
             title.resize(PAGE, 0);
             let mut at = from;
@@ -5686,6 +5808,7 @@ impl Shadow {
     fn copy(&self, from: usize, to: usize) -> usize {
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (from.max(start), to.min(end));
+        self.ensure_plain_committed(from - start, to - from);
         // SAFETY: inside the mapping (`from` and `to` are within the buffer).
         let at = unsafe { self.data.add(from - start) };
         if self.card.is_some() && from < to && crate::host::upcheck::on() {
@@ -5804,6 +5927,7 @@ impl Shadow {
         let bytes = &bytes[self.start as usize + from - address..][..to - from];
         let _merging = self.merging.write().unwrap_or_else(|e| e.into_inner());
         if self.card.is_some() {
+            self.ensure_plain_committed(from, bytes.len());
             // SAFETY: inside the mapping of the CPU's side, in a range no
             // refresh writes; the lock keeps the landing out.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.data.add(from), bytes.len()) };
@@ -5826,6 +5950,7 @@ impl Shadow {
         if self.card.is_none() || at >= to {
             return Vec::new();
         }
+        self.ensure_plain_committed(at, to - at);
         // SAFETY: inside the mapping; the caller holds the submission lock,
         // under which it is written but for what is being landed.
         unsafe { std::slice::from_raw_parts(self.data.add(at).cast_const(), to - at) }.to_vec()
@@ -6013,6 +6138,7 @@ impl Shadow {
             return 0;
         }
         self.clean.invalidate();
+        self.ensure_plain_committed(at, gpu.len());
         // SAFETY: inside the mapping (checked above); only the submitting
         // thread writes it.
         let old = unsafe { std::slice::from_raw_parts_mut(self.data.add(at), gpu.len()) };
@@ -6086,6 +6212,7 @@ impl Shadow {
         }
         self.clean.invalidate();
         let _side = self.before.lock().unwrap_or_else(|e| e.into_inner());
+        self.ensure_plain_committed(at, gpu.len());
         // SAFETY: inside the mapping (checked above). The offsets are in a
         // range declared and not done with, which no refresh writes; what
         // does write it (the title's bytes put in under shader writes)
@@ -6202,6 +6329,9 @@ impl Shadow {
         let _merging = self.merging.read().unwrap_or_else(|e| e.into_inner());
         crate::land::spent(crate::land::stat::LOCK, waiting);
         let (from, to) = pieces.iter().fold((usize::MAX, 0), |(a, b), p| (a.min(p.0), b.max(p.1)));
+        if from < to {
+            self.ensure_plain_committed(from, to - from);
+        }
         let skip: Vec<(usize, usize)> = {
             let dirty = card.dirty.lock().unwrap_or_else(|e| e.into_inner());
             let sent = card.sent.lock().unwrap_or_else(|e| e.into_inner());
@@ -7244,7 +7374,7 @@ fn make_shadow(start: u64, len: u64) -> Option<Arc<Shadow>> {
                 None
             };
             let (staging, data) = match plain.as_ref() {
-                Some(p) => (None, p.0),
+                Some(p) => (None, p.ptr),
                 None => {
                     let Some((staging, data)) = host.shared_buffer(size) else {
                         CARD_BYTES[0].fetch_sub(size, Ordering::Relaxed);
@@ -7544,7 +7674,7 @@ pub(crate) fn owned_by_address(len: u64, label: &str) -> Option<Arc<Shadow>> {
                 None
             };
             let (staging, data) = match plain.as_ref() {
-                Some(p) => (None, p.0),
+                Some(p) => (None, p.ptr),
                 None => {
                     let (staging, data) = match host.shared_buffer(len) {
                         Some(pair) => pair,
@@ -7560,12 +7690,12 @@ pub(crate) fn owned_by_address(len: u64, label: &str) -> Option<Arc<Shadow>> {
                 }
             };
             crate::host::name(&buffer, || label.to_owned());
-            WINDOW_CARD_BYTES.fetch_add(len, Ordering::Relaxed);
             let start = data as u64;
             // SAFETY: a live buffer.
             let gpu = unsafe { buffer.GetGPUVirtualAddress() };
             let mut shadow = Shadow::new(buffer, data, gpu, start, len);
             shadow.window = true;
+            shadow.by_address = true;
             shadow.changes_only.store(true, Ordering::Relaxed);
             shadow.card = Some(Card {
                 staging,
@@ -7614,20 +7744,19 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
     // `VESPER_MEMORY_CARD_MB` says otherwise), and while it has room; past
     // that the side shaders see is in the PC's memory.
     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    static USED: AtomicU64 = AtomicU64::new(0);
     let most = *MOST.get_or_init(|| {
         let mb = std::env::var("VESPER_MEMORY_CARD_MB").ok().and_then(|v| v.trim().parse::<u64>().ok());
         mb.unwrap_or(4096) << 20
     });
     let room = host.video_memory().is_none_or(|[budget, used, ..]| used + len < budget / 100 * 97);
-    let on_card = if room && USED.fetch_add(len, Ordering::Relaxed) + len <= most {
+    let on_card = if room && BY_ADDRESS_CARD_BYTES.fetch_add(len, Ordering::Relaxed) + len <= most {
         host.uav_buffer(len).or_else(|| {
-            USED.fetch_sub(len, Ordering::Relaxed);
+            BY_ADDRESS_CARD_BYTES.fetch_sub(len, Ordering::Relaxed);
             None
         })
     } else {
         if room {
-            USED.fetch_sub(len, Ordering::Relaxed);
+            BY_ADDRESS_CARD_BYTES.fetch_sub(len, Ordering::Relaxed);
         }
         None
     };
@@ -7639,24 +7768,22 @@ pub(crate) fn by_address(start: u64, len: u64) -> Option<Arc<Shadow>> {
                 None
             };
             let (staging, data) = match plain.as_ref() {
-                Some(p) => (None, p.0),
+                Some(p) => (None, p.ptr),
                 None => {
                     let Some((staging, data)) = host.shared_buffer(len) else {
-                        USED.fetch_sub(len, Ordering::Relaxed);
+                        BY_ADDRESS_CARD_BYTES.fetch_sub(len, Ordering::Relaxed);
                         return None;
                     };
                     crate::host::name(&staging, || format!("title memory {start:#x}+{len:#x} by address, the CPU's side"));
                     (Some(staging), data)
                 }
             };
-            BY_ADDRESS_CARD_BYTES.fetch_add(len, Ordering::Relaxed);
             crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x} by address"));
-            // (Counted down with the windows' on the card when it goes.)
-            WINDOW_CARD_BYTES.fetch_add(len, Ordering::Relaxed);
             // SAFETY: a live buffer.
             let gpu = unsafe { buffer.GetGPUVirtualAddress() };
             let mut shadow = Shadow::new(buffer, data, gpu, start, len);
             shadow.window = true;
+            shadow.by_address = true;
             shadow.changes_only.store(true, Ordering::Relaxed);
             shadow.card = Some(Card {
                 staging,
@@ -7788,7 +7915,7 @@ fn loose(address: u64, end: u64, unsized_ask: bool, any: bool) -> Option<Arc<Sha
         _ => None,
     };
     let (buffer, data, staging) = match plain.as_ref() {
-        Some(plain) => (on_card.clone()?, plain.0, None),
+        Some(plain) => (on_card.clone()?, plain.ptr, None),
         None => {
             let (buffer, data) = host()?.shared_buffer(len)?;
             crate::host::name(&buffer, || format!("title memory {start:#x}+{len:#x}"));
@@ -8245,29 +8372,201 @@ fn window_plain() -> bool {
     })
 }
 
-/// Plain committed memory for a window's CPU side, released when dropped.
-struct Plain(*mut u8);
+/// 64 KiB commit granularity for sparse [`Plain`] mirrors (matches Windows
+/// virtual allocation granularity and `memory.rs` arena page size).
+const PLAIN_PAGE: usize = 64 << 10;
+
+/// Live committed bytes across all [`Plain`] mirrors (telemetry).
+static PLAIN_COMMIT_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// Returns live committed bytes across all sparse [`Plain`] mirrors.
+pub(crate) fn plain_committed_bytes() -> u64 {
+    PLAIN_COMMIT_BYTES.load(Ordering::Relaxed)
+}
+
+/// Sparse plain virtual memory for a carded copy's CPU side, reserved upfront
+/// with `MEM_RESERVE` (0 bytes Private Commit) and committed lazily per 64 KiB
+/// page on first touch via a lock-free atomic bitmap (zero syscall / zero lock
+/// overhead once committed, never churned by re-commit page faults).
+struct Plain {
+    ptr: *mut u8,
+    len: usize,
+    pages: usize,
+    committed: Box<[AtomicU64]>,
+    commit_lock: Mutex<()>,
+    ever_decommitted: std::sync::atomic::AtomicBool,
+}
 
 // SAFETY: plain memory, written and read under the copy's own rules as a
-// mapped buffer's would be.
+// mapped buffer's would be; committed pages stay committed until `Drop`.
 unsafe impl Send for Plain {}
 unsafe impl Sync for Plain {}
 
 impl Plain {
     fn new(len: usize) -> Option<Plain> {
-        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
-        // SAFETY: a fresh allocation of our own, zeroed by the system.
-        let at = unsafe { VirtualAlloc(std::ptr::null(), len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
-        (!at.is_null()).then_some(Plain(at.cast()))
+        use windows_sys::Win32::System::Memory::{MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc};
+        let pages = len.div_ceil(PLAIN_PAGE).max(1);
+        let reserve = pages * PLAIN_PAGE;
+        // SAFETY: reserves address space only (0 bytes Private Commit).
+        let at = unsafe { VirtualAlloc(std::ptr::null(), reserve, MEM_RESERVE, PAGE_NOACCESS) };
+        if at.is_null() {
+            return None;
+        }
+        let words = pages.div_ceil(64);
+        let committed = (0..words).map(|_| AtomicU64::new(0)).collect::<Vec<_>>().into_boxed_slice();
+        Some(Plain {
+            ptr: at.cast(),
+            len: reserve,
+            pages,
+            committed,
+            commit_lock: Mutex::new(()),
+            ever_decommitted: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    #[inline]
+    fn is_committed_range(&self, first: usize, last: usize) -> bool {
+        let mut p = first;
+        while p < last {
+            let word = self.committed[p / 64].load(Ordering::Acquire);
+            let bit = p % 64;
+            let count = (64 - bit).min(last - p);
+            let mask = if count == 64 { u64::MAX } else { ((1u64 << count) - 1) << bit };
+            if (word & mask) != mask {
+                return false;
+            }
+            p += count;
+        }
+        true
+    }
+
+    /// Commits every 64 KiB page intersecting `[off, off + len)`. Fast path is
+    /// lock-free and syscall-free once pages are committed.
+    #[inline]
+    fn ensure_committed(&self, off: usize, len: usize) -> bool {
+        if len == 0 || off >= self.len {
+            return true;
+        }
+        let end = off.saturating_add(len).min(self.len);
+        let first = off / PLAIN_PAGE;
+        let last = end.div_ceil(PLAIN_PAGE).min(self.pages);
+        if first >= last || self.is_committed_range(first, last) {
+            return true;
+        }
+        self.commit_slow(first, last)
+    }
+
+    #[cold]
+    fn commit_slow(&self, first: usize, last: usize) -> bool {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
+        let _guard = self.commit_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut p = first;
+        while p < last {
+            while p < last && (self.committed[p / 64].load(Ordering::Relaxed) >> (p % 64)) & 1 != 0 {
+                p += 1;
+            }
+            if p >= last {
+                break;
+            }
+            let run_start = p;
+            while p < last && (self.committed[p / 64].load(Ordering::Relaxed) >> (p % 64)) & 1 == 0 {
+                p += 1;
+            }
+            let run_pages = p - run_start;
+            let run_bytes = run_pages * PLAIN_PAGE;
+            // SAFETY: `[run_start * PLAIN_PAGE, +run_bytes)` lies inside our reservation.
+            let ok = unsafe {
+                !VirtualAlloc(
+                    self.ptr.add(run_start * PLAIN_PAGE).cast(),
+                    run_bytes,
+                    MEM_COMMIT,
+                    PAGE_READWRITE,
+                )
+                .is_null()
+            };
+            if !ok {
+                return false;
+            }
+            for q in run_start..p {
+                self.committed[q / 64].fetch_or(1u64 << (q % 64), Ordering::Release);
+            }
+            PLAIN_COMMIT_BYTES.fetch_add(run_bytes as u64, Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Decommits all committed 64 KiB pages back to `MEM_RESERVE` (keeping the
+    /// virtual address reservation intact so future writes re-commit seamlessly).
+    ///
+    /// # Safety
+    /// Caller must guarantee no concurrent thread is reading or writing `self.ptr`.
+    #[cfg(test)]
+    unsafe fn decommit_all(&self) -> u64 {
+        use windows_sys::Win32::System::Memory::{MEM_DECOMMIT, VirtualFree};
+        let _guard = self.commit_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let committed_pages: usize = self
+            .committed
+            .iter()
+            .map(|w| w.load(Ordering::Relaxed).count_ones() as usize)
+            .sum();
+        if committed_pages == 0 {
+            return 0;
+        }
+        // SAFETY: caller guarantees exclusive access to `self.ptr`, reserved via `VirtualAlloc`.
+        if unsafe { VirtualFree(self.ptr.cast(), self.len, MEM_DECOMMIT) } == 0 {
+            return 0;
+        }
+        for w in self.committed.iter() {
+            w.store(0, Ordering::Release);
+        }
+        self.ever_decommitted.store(true, Ordering::Release);
+        let bytes = (committed_pages * PLAIN_PAGE) as u64;
+        PLAIN_COMMIT_BYTES.fetch_sub(bytes, Ordering::Relaxed);
+        bytes
+    }
+
+    #[inline]
+    fn was_decommitted(&self) -> bool {
+        self.ever_decommitted.load(Ordering::Acquire)
     }
 }
 
 impl Drop for Plain {
     fn drop(&mut self) {
         use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+        let committed_pages: usize = self
+            .committed
+            .iter()
+            .map(|w| w.load(Ordering::Relaxed).count_ones() as usize)
+            .sum();
+        if committed_pages > 0 {
+            PLAIN_COMMIT_BYTES.fetch_sub((committed_pages * PLAIN_PAGE) as u64, Ordering::Relaxed);
+        }
         // SAFETY: our own allocation, which nothing maps any more (the copy
         // holding it is gone).
-        unsafe { VirtualFree(self.0.cast(), 0, MEM_RELEASE) };
+        unsafe { VirtualFree(self.ptr.cast(), 0, MEM_RELEASE) };
+    }
+}
+
+impl Shadow {
+    /// Commits `[off, off + len)` in a sparse `Plain` mirror (lock-free fast path).
+    #[inline]
+    pub(crate) fn ensure_plain_committed(&self, off: usize, len: usize) {
+        if let Some(plain) = self.card.as_ref().and_then(|c| c.plain.as_ref()) {
+            let _ = plain.ensure_committed(off, len);
+        }
+    }
+
+    /// Commits every `[a, b)` range in a sparse `Plain` mirror.
+    #[inline]
+    pub(crate) fn ensure_plain_committed_ranges(&self, ranges: &[(usize, usize)]) {
+        if let Some(plain) = self.card.as_ref().and_then(|c| c.plain.as_ref()) {
+            for &(a, b) in ranges {
+                if a < b {
+                    let _ = plain.ensure_committed(a, b - a);
+                }
+            }
+        }
     }
 }
 
@@ -8708,5 +9007,43 @@ mod track2_tests {
             crate::inplace::title_memory_section_gone(section as usize);
             CloseHandle(section);
         }
+    }
+
+    #[test]
+    fn sparse_plain_commits_lazily_and_tracks_bytes() {
+        let before = plain_committed_bytes();
+        let plain = Plain::new(4 * PLAIN_PAGE).expect("Plain::new");
+        // Upfront reservation commits zero bytes.
+        assert_eq!(plain_committed_bytes(), before);
+        assert!(!plain.is_committed_range(0, 4));
+        assert!(plain.ensure_committed(PLAIN_PAGE, 128));
+        assert!(plain.is_committed_range(1, 2));
+        assert!(!plain.is_committed_range(0, 1));
+        assert!(!plain.is_committed_range(2, 4));
+        assert_eq!(plain_committed_bytes(), before + PLAIN_PAGE as u64);
+        // SAFETY: page 1 was just committed via `ensure_committed`.
+        unsafe {
+            plain.ptr.add(PLAIN_PAGE).write_volatile(0xA5);
+            assert_eq!(plain.ptr.add(PLAIN_PAGE).read_volatile(), 0xA5);
+        }
+        // Second call hits the lock-free fast path without changing committed bytes.
+        assert!(plain.ensure_committed(PLAIN_PAGE, 128));
+        assert_eq!(plain_committed_bytes(), before + PLAIN_PAGE as u64);
+        assert!(!plain.was_decommitted());
+        // SAFETY: exclusive access in unit test.
+        let freed = unsafe { plain.decommit_all() };
+        assert_eq!(freed, PLAIN_PAGE as u64);
+        assert!(plain.was_decommitted());
+        assert!(!plain.is_committed_range(1, 2));
+        assert_eq!(plain_committed_bytes(), before);
+        // Re-commit after decommit works cleanly.
+        assert!(plain.ensure_committed(PLAIN_PAGE, 128));
+        assert_eq!(plain_committed_bytes(), before + PLAIN_PAGE as u64);
+        unsafe {
+            plain.ptr.add(PLAIN_PAGE).write_volatile(0x5A);
+            assert_eq!(plain.ptr.add(PLAIN_PAGE).read_volatile(), 0x5A);
+        }
+        drop(plain);
+        assert_eq!(plain_committed_bytes(), before);
     }
 }

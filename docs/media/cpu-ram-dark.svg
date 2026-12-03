@@ -1,62 +1,62 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 340" width="1100" height="340" role="img" aria-label="Vesper Stall Elimination and AMD RX 9070 XT Native Snapshot">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 340" width="1100" height="340" role="img" aria-label="Vesper v0.9.1 vs v0.9.2 Memory, Streaming, and Snapshot">
   <rect x="0.75" y="0.75" width="1098.5" height="338.5" rx="16" fill="#08090B" stroke="#222630" stroke-width="1.5"/>
 
-  <!-- Left Panel: Stall & Lock Kills -->
+  <!-- Left Panel: v0.9.1 -> v0.9.2 Cuts -->
   <g transform="translate(24, 20)">
     <rect x="0" y="0" width="516" height="300" rx="12" fill="#101216" stroke="#222630" stroke-width="1"/>
-    <text x="20" y="30" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700" fill="#F2F3F5">Stall &amp; Startup Bottlenecks Eliminated</text>
-    <text x="20" y="49" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#9CA1AC">Top bar: Before · Bottom bar: Current residual</text>
+    <text x="20" y="30" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700" fill="#F2F3F5">Memory, Streaming &amp; Hitch Cuts (v0.9.1 -&gt; v0.9.2)</text>
+    <text x="20" y="49" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#9CA1AC">Top bar: v0.9.1 · Bottom bar: v0.9.2</text>
     <line x1="20" y1="63" x2="496" y2="63" stroke="#1D2129" stroke-width="1"/>
 
     <g transform="translate(20, 78)" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="12">
-      <text x="0" y="13" font-weight="500" fill="#D4D8E0">Cold D3D12CreateDevice Startup</text>
-      <text x="476" y="13" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#2EC27E">25.45 s -&gt; 66 ms (-99.7%)</text>
+      <text x="0" y="13" font-weight="500" fill="#D4D8E0">Peak Private Commit RAM</text>
+      <text x="476" y="13" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#2EC27E">40.8 GB -&gt; 35.6 GB (-5.25 GB)</text>
       <rect x="0" y="22" width="476" height="5.5" rx="2.75" fill="#373D4B"/>
       <rect x="0" y="31" width="476" height="6.5" rx="3.25" fill="#16191F"/>
-      <rect x="0" y="31" width="6.5" height="6.5" rx="3.25" fill="#2EC27E"/>
+      <rect x="0" y="31" width="415.3" height="6.5" rx="3.25" fill="#2EC27E"/>
 
-      <text x="0" y="67" font-weight="500" fill="#D4D8E0">Upload Slab Hitch (SEND_OWN)</text>
-      <text x="476" y="67" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#2EC27E">862.9 ms -&gt; 2.1 ms (-99.8%)</text>
+      <text x="0" y="67" font-weight="500" fill="#D4D8E0">Peak Shared GPU Memory (GTT)</text>
+      <text x="476" y="67" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#2EC27E">11.9 GB -&gt; 9.3 GB (-2.62 GB)</text>
       <rect x="0" y="76" width="476" height="5.5" rx="2.75" fill="#373D4B"/>
       <rect x="0" y="85" width="476" height="6.5" rx="3.25" fill="#16191F"/>
-      <rect x="0" y="85" width="6.5" height="6.5" rx="3.25" fill="#2EC27E"/>
+      <rect x="0" y="85" width="372.0" height="6.5" rx="3.25" fill="#2EC27E"/>
 
-      <text x="0" y="121" font-weight="500" fill="#D4D8E0">Kernel Lock Contention (WrPushLock)</text>
-      <text x="476" y="121" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#F47A7E">35.9% -&gt; 4.1% (-88.6%)</text>
+      <text x="0" y="121" font-weight="500" fill="#D4D8E0">Mean Texture Latency (texlate)</text>
+      <text x="476" y="121" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#F47A7E">2,091 ms -&gt; 790 ms (-62.2%)</text>
       <rect x="0" y="130" width="476" height="5.5" rx="2.75" fill="#373D4B"/>
       <rect x="0" y="139" width="476" height="6.5" rx="3.25" fill="#16191F"/>
-      <rect x="0" y="139" width="54.4" height="6.5" rx="3.25" fill="#DC3E42"/>
+      <rect x="0" y="139" width="179.8" height="6.5" rx="3.25" fill="#DC3E42"/>
 
-      <text x="0" y="175" font-weight="500" fill="#D4D8E0">Submit Ask-Prep Stall</text>
-      <text x="476" y="175" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#F47A7E">44.1 ms -&gt; 1.3 ms (-97.1%)</text>
+      <text x="0" y="175" font-weight="500" fill="#D4D8E0">Hitches &gt;= 100 ms (4-Scene Suite)</text>
+      <text x="476" y="175" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-weight="700" fill="#2EC27E">175 -&gt; 52 (-70.3%)</text>
       <rect x="0" y="184" width="476" height="5.5" rx="2.75" fill="#373D4B"/>
       <rect x="0" y="193" width="476" height="6.5" rx="3.25" fill="#16191F"/>
-      <rect x="0" y="193" width="14" height="6.5" rx="3.25" fill="#DC3E42"/>
+      <rect x="0" y="193" width="141.4" height="6.5" rx="3.25" fill="#2EC27E"/>
     </g>
   </g>
 
-  <!-- Right Panel: Native Snapshot -->
+  <!-- Right Panel: v0.9.2 Snapshot -->
   <g transform="translate(560, 20)">
     <rect x="0" y="0" width="516" height="300" rx="12" fill="#101216" stroke="#222630" stroke-width="1"/>
-    <text x="20" y="30" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700" fill="#F2F3F5">Native Snapshot · AMD RX 9070 XT</text>
+    <text x="20" y="30" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700" fill="#F2F3F5">v0.9.2 Snapshot · AMD RX 9070 XT</text>
     <text x="20" y="49" font-family="Inter, Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="500" fill="#9CA1AC">Series X Native 1440p HW RT · Zero Upscaling · ReBAR ON</text>
     <line x1="20" y1="63" x2="496" y2="63" stroke="#1D2129" stroke-width="1"/>
 
     <g transform="translate(20, 78)" font-family="Inter, Segoe UI, system-ui, sans-serif">
       <rect x="0" y="0" width="476" height="45" rx="9" fill="#16191F" stroke="#262B36" stroke-width="1"/>
       <circle cx="16" cy="22.5" r="3.5" fill="#2EC27E"/>
-      <text x="28" y="26.5" font-size="12.5" font-weight="500" fill="#D4D8E0">Open-Road GPU Utilization</text>
-      <text x="460" y="27.5" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="14" font-weight="700" fill="#2EC27E">92% - 94%</text>
+      <text x="28" y="26.5" font-size="12.5" font-weight="500" fill="#D4D8E0">City Stress Composite Avg</text>
+      <text x="460" y="27.5" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="14" font-weight="700" fill="#2EC27E">21.41 FPS (+28.4%)</text>
 
       <rect x="0" y="53" width="476" height="45" rx="9" fill="#16191F" stroke="#262B36" stroke-width="1"/>
       <circle cx="16" cy="75.5" r="3.5" fill="#2EC27E"/>
-      <text x="28" y="79.5" font-size="12.5" font-weight="500" fill="#D4D8E0">Dropped PSOs / Indirect Draws</text>
-      <text x="460" y="80.5" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="14" font-weight="700" fill="#2EC27E">0 / 0</text>
+      <text x="28" y="79.5" font-size="12.5" font-weight="500" fill="#D4D8E0">1% Low / 0.1% Low FPS</text>
+      <text x="460" y="80.5" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="14" font-weight="700" fill="#2EC27E">9.21 / 6.92 FPS</text>
 
       <rect x="0" y="106" width="476" height="45" rx="9" fill="#16191F" stroke="#262B36" stroke-width="1"/>
       <circle cx="16" cy="128.5" r="3.5" fill="#E5A50A"/>
-      <text x="28" y="132.5" font-size="12.5" font-weight="500" fill="#D4D8E0">7-Scene Native 1440p Suite</text>
-      <text x="460" y="133.5" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="14" font-weight="700" fill="#F2F3F5">19.03 FPS · 6.57 1%</text>
+      <text x="28" y="132.5" font-size="12.5" font-weight="500" fill="#D4D8E0">Visual QA / Memory no_pages</text>
+      <text x="460" y="133.5" text-anchor="end" font-family="JetBrains Mono, Consolas, monospace" font-size="14" font-weight="700" fill="#F2F3F5">20/20 PASS · 0</text>
 
       <rect x="0" y="159" width="476" height="45" rx="9" fill="#241216" stroke="#6C262A" stroke-width="1"/>
       <circle cx="16" cy="181.5" r="3.5" fill="#DC3E42"/>

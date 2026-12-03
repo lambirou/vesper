@@ -371,7 +371,7 @@ pub(crate) fn trim() {
 pub(super) fn prewarm(host: &Host) {
     static DONE: OnceLock<()> = OnceLock::new();
     DONE.get_or_init(|| {
-        if !own() || super::upq::on() || on_card() || crate::residency::critical_commit() {
+        if !own() || on_card() || crate::residency::critical_commit() {
             return;
         }
         let empty = {
@@ -435,8 +435,9 @@ fn alloc_from_pool<S>(
 }
 
 fn memory(host: &Host, size: u64) -> Option<Memory> {
-    // Copy-queue bounce (`upq::send`) copies from offset 0 of `own.source()`.
-    let dedicated_zero = super::upq::on();
+    // `upq::send` copies from `(slab.buffer, self.memory.offset, used)`, so the
+    // warm suballocated slab works with both direct and copy-queue uploads.
+    let dedicated_zero = false;
     let warm = warm_slab();
     let (slab, offset) = alloc_from_pool(&POOL, size, dedicated_zero, warm, |s| s.size, |slab_bytes| {
         let mapped = if on_card() { host.mapped_card_buffer(slab_bytes, false) } else { None };
@@ -554,11 +555,16 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
     let mut copies = Vec::with_capacity(dirty.len());
     for (_, ranges) in dirty {
         let mut runs = Vec::new();
-        for &(a, b) in ranges.iter().filter(|r| !short(r)) {
-            runs.push((a, at, b - a));
-            at += ((b - a) as u64).next_multiple_of(16);
+        let mut words = 0usize;
+        for &(a, b) in ranges {
+            let n = b - a;
+            if short(&(a, b)) {
+                words += n / 4;
+            } else {
+                runs.push((a, at, n));
+                at += (n as u64).next_multiple_of(16);
+            }
         }
-        let words: usize = ranges.iter().filter(|r| short(r)).map(|r| (r.1 - r.0) / 4).sum();
         copies.push(Copy { runs, pairs: (at, words as u32) });
         at += (words as u64 * 8).next_multiple_of(16);
     }
@@ -570,15 +576,18 @@ pub(super) fn take(host: &Host, dirty: &[(std::sync::Arc<Shadow>, Vec<(usize, us
     let mut moves: Vec<(usize, usize, usize)> = Vec::new();
     let mut work: Vec<(usize, &[(usize, usize)], usize)> = Vec::new();
     for ((shadow, ranges), copy) in dirty.iter().zip(&copies) {
+        shadow.ensure_plain_committed_ranges(ranges);
         let from = shadow.card_data() as usize;
         moves.extend(copy.runs.iter().map(|&(a, to, n)| (from + a, base_data + to as usize, n)));
-        // (80,000 runs of some words a frame: in pieces of work.)
-        let mut to = base_data + copy.pairs.0 as usize;
-        for ranges in ranges.chunks(RUNS_AT_A_TIME) {
-            let words: usize = ranges.iter().filter(|r| short(r)).map(|r| (r.1 - r.0) / 4).sum();
-            if words > 0 {
-                work.push((from, ranges, to));
-                to += words * 8;
+        if copy.pairs.1 > 0 {
+            // (80,000 runs of some words a frame: in pieces of work.)
+            let mut to = base_data + copy.pairs.0 as usize;
+            for ranges in ranges.chunks(RUNS_AT_A_TIME) {
+                let words: usize = ranges.iter().filter(|r| short(r)).map(|r| (r.1 - r.0) / 4).sum();
+                if words > 0 {
+                    work.push((from, ranges, to));
+                    to += words * 8;
+                }
             }
         }
     }
@@ -680,10 +689,9 @@ impl Own {
         }
     }
 
-    /// The memory and the bytes of it used.
-    pub(super) fn source(&self) -> (&ID3D12Resource, u64) {
-        debug_assert!(self.memory.offset == 0 || cfg!(feature = "diagnostics"));
-        (&self.memory.slab.buffer, self.used)
+    /// The memory, byte offset within the slab, and bytes used.
+    pub(super) fn source(&self) -> (&ID3D12Resource, u64, u64) {
+        (&self.memory.slab.buffer, self.memory.offset, self.used)
     }
 
     /// The memory, to be kept until the submission has run.

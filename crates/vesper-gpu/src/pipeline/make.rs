@@ -494,9 +494,21 @@ pub(crate) fn now(p: &Arc<Pending>) -> bool {
     p.made.get().is_some_and(|made| made.is_some())
 }
 
+/// Whether pipelines absent from the early list are speculatively prewarmed
+/// when workers have headroom (`VESPER_SPECULATIVE_EARLY=1`; off by default).
+/// Speculative prewarming across tens of thousands of never-drawn title
+/// pipelines instantiates ~30,000+ unused driver PSOs (multi-GB Private Commit
+/// and Shared GPU RAM). Actually-used pipelines are prewarmed via the early
+/// list (`wanted_early`), and any unseen pipeline loads/compiles on first use.
+fn speculative_early() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VESPER_SPECULATIVE_EARLY").is_some_and(|v| v == "1"))
+}
+
 /// At the title's creation of a pipeline: starts it at once if an earlier
 /// run drew with it (during loading, so the world's first frames find it),
-/// or speculatively at lowest priority when workers have idle headroom.
+/// or speculatively at lowest priority when explicitly enabled via
+/// `VESPER_SPECULATIVE_EARLY=1`.
 pub(crate) fn early(p: &Arc<Pending>) {
     if p.shaders.is_empty() {
         return;
@@ -504,7 +516,8 @@ pub(crate) fn early(p: &Arc<Pending>) {
     if super::library::wanted_early(&p.key) {
         super::library::EARLY.fetch_add(1, Ordering::Relaxed);
         start(p, EARLY);
-    } else if p.shaders.iter().all(|s| s.container.starts_with(b"DXBC"))
+    } else if speculative_early()
+        && p.shaders.iter().all(|s| s.container.starts_with(b"DXBC"))
         && WAITING.load(Ordering::Relaxed) < SPECULATIVE_EARLY_CAP
     {
         start(p, EARLY);

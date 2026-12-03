@@ -339,9 +339,11 @@ impl Memory {
         // pushed via `resend_aligned`, with no duplicate `upload::reserve` or
         // `MEM_WRITE_WATCH` tracking.
         let directory = crate::shadow::owned_by_address(bytes, "title memory by address: directory")?;
+        directory.ensure_plain_committed(0, bytes as usize);
         let entries = directory.data_ptr().cast::<u32>();
         let vas = if vesper_shader::emit::host_hw_bvh_active() {
             let shadow = crate::shadow::owned_by_address(bytes, "title memory by address: page VAs")?;
+            shadow.ensure_plain_committed(0, bytes as usize);
             let entries = shadow.data_ptr().cast::<u32>();
             tracing::info!("title memory by address: page VA table ready for AMD hardware BVH");
             Some((entries, shadow))
@@ -923,6 +925,7 @@ impl Memory {
             let never = std::mem::replace(&mut held.taken, now.max(1)) == 0;
             let shadow = &self.copies[held.copy];
             let base = held.at - shadow.span().0 as usize;
+            shadow.ensure_plain_committed(base, PAGE as usize);
             let mut title = [0u8; PIECE];
             if never {
                 for piece in (0..PAGE as usize).step_by(PIECE) {
@@ -1053,6 +1056,7 @@ impl Memory {
         let Some(held) = self.pages.get(&page) else { return };
         let shadow = &self.copies[held.copy];
         let base = held.at - shadow.span().0 as usize;
+        shadow.ensure_plain_committed(base + from, to - from);
         let mut title = [0u8; PIECE];
         let mut dirty_runs: Vec<(usize, usize)> = Vec::new();
         let mut at = from;

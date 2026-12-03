@@ -401,6 +401,7 @@ impl HostList {
             shadow: to,
             from: scratch.map(|s| s.2 as usize),
         }));
+        deferred.has_placed = true;
         deferred.title_written();
         self.changed_something();
         true
@@ -488,6 +489,9 @@ impl HostList {
         let host = host()?;
         let (from_shadow, offset) = {
             let deferred = self.deferred();
+            if !deferred.has_placed {
+                return None;
+            }
             let idx = crate::port_rt::placed_gpu_source(
                 deferred.copies.iter().enumerate().rev().map(|(i, step)| (i, super::step_seen(step))),
                 src,

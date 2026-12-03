@@ -1210,6 +1210,10 @@ pub(crate) struct HostTexture {
     /// with D3D12 Relaxed Format Casting (`R32_* <-> R9G9B9E5_SHAREDEXP`):
     /// every view format in this list can bind directly without an alias copy.
     castable: &'static [windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT],
+    /// True when placed inside a shared `crate::pool` `ID3D12Heap` (requires
+    /// a `D3D12_RESOURCE_BARRIER_TYPE_ALIASING` barrier on first upload; D3D12
+    /// rejects aliasing barriers on committed resources with `E_INVALIDARG`).
+    pub(crate) pooled: bool,
 }
 
 /// What a host copy was filled with last: the first level of it and the
@@ -1930,7 +1934,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
                     || crate::descriptor::host::next_start(start, start.saturating_add(bytes)).is_some()
                     || crate::descriptor::host::first_viewed(start).is_some_and(|first| first > 0));
             let reserved = if partly {
-                host_texture_as(&r.desc, r.host.state, clear, true).map(|(t, _, _)| t)
+                host_texture_as(&r.desc, r.host.state, clear, true).map(|(t, _, _, _)| t)
             } else {
                 None
             };
@@ -1965,10 +1969,10 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             }
         }
         let made_texture = match texture {
-            Some(texture) => Some((texture, &[][..], false)),
+            Some(texture) => Some((texture, &[][..], false, false)),
             None => host_texture(&r.desc.from_level(base), r.host.state, clear),
         };
-        let Some((texture, castable, initial_common)) = made_texture else {
+        let Some((texture, castable, initial_common, pooled)) = made_texture else {
             r.host.refused.store(true, Relaxed);
             return None;
         };
@@ -1994,6 +1998,7 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             None => HostTexture::new(texture, state),
         };
         host.castable = castable;
+        host.pooled = pooled;
         host.base = base;
         *host.prefill.get_mut().unwrap_or_else(|e| e.into_inner()) = prefill;
         host.grown.store(r.host.grown.swap(false, Relaxed), Relaxed);
@@ -2582,6 +2587,9 @@ pub(crate) fn let_go_idle() {
             crate::host::retire(made);
         }
     }
+    // Reclaim rested pieces and excess empty texture pool blocks before
+    // sampling DXGI VRAM pressure.
+    crate::pool::reclaim_textures_now();
     let memory = crate::host::host().and_then(|h| h.video_memory());
     static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let keep = *KEEP
@@ -2799,12 +2807,107 @@ pub(crate) fn let_go_idle() {
     SWEPT_US[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
     SWEPT_US[2].fetch_max(began.elapsed().as_micros() as u64, Relaxed);
     if went > 0 {
-        crate::descriptor::host::bump_list_views_gen();
+        crate::descriptor::host::bump_list_views_tex_gen();
         crate::host::trail(|| {
             format!(
                 "sweep: {went} host copies of textures the title fills let go ({} KiB), each held by its title texture alone (no list, no slot); the first: title texture {:#x}",
                 bytes >> 10,
                 first.unwrap_or(0)
+            )
+        });
+    }
+}
+
+/// Immediately evicts host texture copies whose backing title-memory address
+/// lies inside a freshly unmapped/freed interval in `ranges` (sorted, disjoint
+/// `[start, end)`), once confirmed uncommitted by `VirtualQuery` off-lock.
+#[cfg(windows)]
+pub(crate) fn evict_unmapped(ranges: &[(u64, u64)]) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if ranges.is_empty() {
+        return;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("VESPER_TEXTURE_SWEEP").is_none_or(|v| v != "0")) {
+        return;
+    }
+    const MAX_UNMAPPED_PROBES: usize = 1024;
+    let mut probes: Vec<(usize, usize)> = Vec::new();
+    {
+        let all = walked();
+        for &at in all.iter() {
+            // SAFETY: `all` holds the walk lock; `Drop for Resource` removes `at` before freeing.
+            let r = unsafe { &*(at as *const Resource) };
+            let data = r.data() as usize;
+            if data == 0
+                || r.host.used.load(Relaxed) == 0
+                || !fills(&r.desc)
+                || crate::texture::host_wrote(at)
+            {
+                continue;
+            }
+            if crate::watch::range_overlaps_sorted(ranges, data as u64, (data as u64).saturating_add(1)) {
+                probes.push((at, data));
+                if probes.len() >= MAX_UNMAPPED_PROBES {
+                    break;
+                }
+            }
+        }
+    }
+    if probes.is_empty() {
+        return;
+    }
+    let confirmed: Vec<(usize, usize)> = probes
+        .into_iter()
+        .filter(|&(_, data)| !crate::texture::committed(data as *const u8, 1))
+        .collect();
+    if confirmed.is_empty() {
+        return;
+    }
+    let budgeted = texture_budget_bytes().is_some_and(|b| b > 0);
+    let mut went = 0u64;
+    let mut bytes = 0u64;
+    let mut to_retire_budgeted: Vec<(std::sync::Arc<HostTexture>, RetiringTextureBytes)> = Vec::new();
+    let mut to_retire_plain: Vec<std::sync::Arc<HostTexture>> = Vec::new();
+    for chunk in confirmed.chunks(SWEEP_COMMIT_BATCH) {
+        to_retire_budgeted.clear();
+        to_retire_plain.clear();
+        {
+            let mut all = walked();
+            for &(at, data) in chunk {
+                if let Some(host) = try_evict_locked(&mut all, at, Some(data), 0, 0) {
+                    let backing = host.backing_bytes();
+                    KINDS[2].fetch_add(1, Relaxed);
+                    KINDS[3].fetch_add(backing, Relaxed);
+                    DEAD_GONE[0].fetch_add(1, Relaxed);
+                    DEAD_GONE[1].fetch_add(backing, Relaxed);
+                    went += 1;
+                    bytes += backing;
+                    if budgeted {
+                        RETIRING_TEXTURE_BYTES.fetch_add(backing, Relaxed);
+                        to_retire_budgeted.push((host, RetiringTextureBytes(backing)));
+                    } else {
+                        to_retire_plain.push(host);
+                    }
+                }
+            }
+        }
+        for item in to_retire_budgeted.drain(..) {
+            crate::host::retire(item);
+        }
+        for host in to_retire_plain.drain(..) {
+            crate::host::retire(host);
+        }
+    }
+    // Always flush texture entries from thread-local `ListViews` when unmapped
+    // textures were confirmed (leaving cached buffer/raw-twin templates intact),
+    // breaking the Catch-22 where `ListView.kept` pins unmapped textures.
+    crate::descriptor::host::bump_list_views_tex_gen();
+    if went > 0 {
+        crate::host::trail(|| {
+            format!(
+                "sweep(unmapped): {went} host copies of unmapped textures let go ({} KiB)",
+                bytes >> 10
             )
         });
     }
@@ -2997,6 +3100,7 @@ impl HostTexture {
             prefilled: Default::default(),
             flags,
             castable: &[],
+            pooled: false,
         }
     }
 
@@ -3025,6 +3129,7 @@ impl HostTexture {
             prefilled: Default::default(),
             flags,
             castable: &[],
+            pooled: false,
         }
     }
 }
@@ -3161,7 +3266,7 @@ fn create_committed_castable(
 }
 
 /// A host texture like the title's: same description, in GPU memory,
-/// without the console's layout and flags. Returns `(texture, castable_formats, initial_common)`.
+/// without the console's layout and flags. Returns `(texture, castable_formats, initial_common, pooled)`.
 #[cfg(windows)]
 fn host_texture(
     desc: &ResourceDesc,
@@ -3170,6 +3275,7 @@ fn host_texture(
 ) -> Option<(
     windows::Win32::Graphics::Direct3D12::ID3D12Resource,
     &'static [windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT],
+    bool,
     bool,
 )> {
     host_texture_as(desc, state, clear, false)
@@ -3186,6 +3292,7 @@ fn host_texture_as(
 ) -> Option<(
     windows::Win32::Graphics::Direct3D12::ID3D12Resource,
     &'static [windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT],
+    bool,
     bool,
 )> {
     use windows::Win32::Graphics::Direct3D12::*;
@@ -3260,7 +3367,7 @@ fn host_texture_as(
         crate::host::name(&t, || {
             format!("texture {}x{} f{} flags {:#x} (in a block)", d.width, d.height, d.format, d.flags)
         });
-        return Some((t, &[], false));
+        return Some((t, &[], false, true));
     }
     let mut texture: Option<ID3D12Resource> = None;
     let mut castable: &'static [windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT] = &[];
@@ -3349,7 +3456,7 @@ fn host_texture_as(
             format!("texture {}x{} f{} flags {:#x}", d.width, d.height, d.format, d.flags)
         });
     }
-    texture.map(|t| (t, castable, initial_common))
+    texture.map(|t| (t, castable, initial_common, false))
 }
 
 /// The host copy of title texture `this` if it is made and was made

@@ -130,11 +130,21 @@ pub fn gameplay_elapsed_ms() -> Option<u64> {
 pub mod bench_telemetry {
     #[cfg(windows)]
     pub use crate::host::telemetry::{
-        bench_loading_active, bench_scene_id, bench_texture_queue, csv_elapsed_ms,
-        flush_bench_shots, in_active_gameplay, in_gameplay, play_loading_active, presented_frames,
-        record_dstorage_open, record_dstorage_read, request_bench_shot, set_bench_mode,
-        set_bench_scene, set_bench_status,
+        PlayLoadingMode, bench_loading_active, bench_scene_id, bench_texture_queue, csv_elapsed_ms,
+        flush_bench_shots, in_active_gameplay, in_gameplay, play_loading_active,
+        play_loading_fullscreen, play_loading_mode, play_loading_peeked, presented_frames,
+        record_dstorage_open, record_dstorage_read, register_title_loading_context,
+        request_bench_shot, set_bench_mode, set_bench_scene, set_bench_status,
+        set_stream_diag_enabled, stream_diag_enabled, title_loading_active, title_loading_context,
     };
+
+    #[cfg(not(windows))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PlayLoadingMode {
+        Off,
+        FullScreen,
+        Corner,
+    }
 
     #[cfg(not(windows))]
     pub fn in_gameplay() -> bool {
@@ -167,7 +177,35 @@ pub mod bench_telemetry {
         false
     }
     #[cfg(not(windows))]
+    pub fn play_loading_mode() -> PlayLoadingMode {
+        PlayLoadingMode::Off
+    }
+    #[cfg(not(windows))]
     pub fn play_loading_active() -> bool {
+        false
+    }
+    #[cfg(not(windows))]
+    pub fn play_loading_fullscreen() -> bool {
+        false
+    }
+    #[cfg(not(windows))]
+    pub fn play_loading_peeked() -> bool {
+        false
+    }
+    #[cfg(not(windows))]
+    pub fn stream_diag_enabled() -> bool {
+        false
+    }
+    #[cfg(not(windows))]
+    pub fn set_stream_diag_enabled(_enabled: bool) {}
+    #[cfg(not(windows))]
+    pub unsafe fn register_title_loading_context(_ptr: *const std::sync::atomic::AtomicI32) {}
+    #[cfg(not(windows))]
+    pub fn title_loading_context() -> Option<i32> {
+        None
+    }
+    #[cfg(not(windows))]
+    pub fn title_loading_active() -> bool {
         false
     }
     #[cfg(not(windows))]

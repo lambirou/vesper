@@ -250,7 +250,31 @@ pub fn run(
     #[cfg(windows)]
     if execute {
         let size = image.info().size_of_image as usize;
+        // SAFETY: the image is mapped and has not started executing yet.
+        let load_report =
+            unsafe { vesper_loader::loading_screen::attach(image.base(), size, skip_intro) };
+        if let Some(ctx_ptr) = load_report.context_ptr {
+            // SAFETY: `ctx_ptr` points to the verified `ms_Context` global in the mapped image.
+            unsafe { vesper_hle::bench_telemetry::register_title_loading_context(ctx_ptr) };
+        }
+        tracing::info!(
+            context_verified = load_report.context_ptr.is_some(),
+            min_timer_bypassed = load_report.min_timer_bypassed,
+            "title loading-screen hook check complete"
+        );
         crate::bench_runner::maybe_install(image.base(), size);
+        let has_input_script = std::env::var_os("VESPER_INPUT_PLAY")
+            .is_some_and(|v| !v.is_empty())
+            || std::env::var_os("VESPER_INPUT_RECORD").is_some_and(|v| !v.is_empty());
+        if should_auto_advance_play_boot(
+            skip_intro,
+            vesper_hle::bench_telemetry::play_loading_fullscreen(),
+            vesper_hle::bench_telemetry::bench_loading_active(),
+            has_input_script,
+        ) {
+            spawn_play_boot_auto_advancer();
+        }
+        maybe_spawn_boot_shot_probe();
     }
     // The output size and render scale (VESPER_OUTPUT, VESPER_RENDER_SCALE,
     // VESPER_UPSCALER; each off without it). With a FidelityFX profile
@@ -721,6 +745,108 @@ impl vesper_loader::ImportResolver for IntroSkipResolver<'_> {
     }
 }
 
+/// Returns true when normal Play launches should automatically pulse `A`
+/// past boot/title prompts until 3D gameplay begins (skipped when benchmark
+/// mode owns boot auto-advance or an input record/replay script is active).
+#[cfg(any(windows, test))]
+fn should_auto_advance_play_boot(
+    skip_intro: bool,
+    play_loading_active: bool,
+    bench_loading_active: bool,
+    has_input_script: bool,
+) -> bool {
+    (skip_intro || play_loading_active) && !bench_loading_active && !has_input_script
+}
+
+/// Pulses gamepad `A` past boot/title prompts during normal Play launches so
+/// the full-screen Vesper loading overlay can never trap the player behind a
+/// hidden "Press A" prompt. Stops permanently the frame 3D gameplay latches,
+/// and pauses whenever the user toggles F3 Peek to inspect boot UI.
+#[cfg(windows)]
+fn spawn_play_boot_auto_advancer() {
+    use vesper_hle::{BenchPad, bench_telemetry, set_bench_pad};
+
+    let _ = std::thread::Builder::new()
+        .name("vesper-play-boot".into())
+        .spawn(move || {
+            while !bench_telemetry::in_gameplay() && bench_telemetry::presented_frames() < 8 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            if bench_telemetry::in_gameplay() {
+                return;
+            }
+            tracing::info!(
+                "play boot auto-advancer armed (advancing title prompts until gameplay starts)"
+            );
+            const PAD_A: u32 = 0x4;
+            let mut saw_title_loading = false;
+            while !bench_telemetry::in_gameplay() {
+                if let Some(ctx) = bench_telemetry::title_loading_context() {
+                    if ctx != 0 {
+                        saw_title_loading = true;
+                    } else if saw_title_loading {
+                        // Title already shut down its loading screen (ctx -> 0);
+                        // stop pulsing A immediately while final 3D frames settle.
+                        set_bench_pad(None);
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        continue;
+                    }
+                }
+                if bench_telemetry::play_loading_peeked() {
+                    set_bench_pad(None);
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    continue;
+                }
+                set_bench_pad(Some(BenchPad {
+                    buttons: PAD_A,
+                    ..Default::default()
+                }));
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                set_bench_pad(None);
+                for _ in 0..16 {
+                    if bench_telemetry::in_gameplay()
+                        || bench_telemetry::play_loading_peeked()
+                        || (saw_title_loading && bench_telemetry::title_loading_context() == Some(0))
+                    {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+            set_bench_pad(None);
+            tracing::info!("play boot auto-advancer stopped (gameplay active)");
+        });
+}
+
+/// Optional diagnostic boot-timeline capture (`VESPER_BOOT_SHOTS_DIR=<dir>`).
+/// Off unless the env var is explicitly set; queues zero-stall GPU backbuffer
+/// PNG snapshots across boot/loading/gameplay transitions for verification.
+#[cfg(windows)]
+fn maybe_spawn_boot_shot_probe() {
+    let Some(dir) = std::env::var_os("VESPER_BOOT_SHOTS_DIR").filter(|v| !v.is_empty()) else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::thread::Builder::new()
+        .name("vesper-boot-shots".into())
+        .spawn(move || {
+            use vesper_hle::bench_telemetry;
+            let start = std::time::Instant::now();
+            for &sec in &[10u64, 25, 38, 44, 48, 54, 62] {
+                while start.elapsed().as_secs() < sec {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                let ctx = bench_telemetry::title_loading_context().unwrap_or(-1);
+                let gp = bench_telemetry::in_gameplay();
+                let fname = format!("t{:02}s_ctx{}_gp{}.png", sec, ctx, u8::from(gp));
+                bench_telemetry::request_bench_shot(dir.join(&fname));
+                tracing::info!(sec, ctx, in_gameplay = gp, file = %fname, "queued boot diagnostic shot");
+            }
+            bench_telemetry::flush_bench_shots(5_000);
+        });
+}
+
 /// DLLs the host or our runtime provide are never taken from the title.
 #[cfg(windows)]
 fn title_dll(host: &vesper_hle::HostPolicy, dll: &str) -> bool {
@@ -965,6 +1091,21 @@ mod cpu_check_tests {
     #[test]
     fn skip_env_var_bypasses_missing_avx2() {
         assert!(check_cpu_features_with(false, Some("1")).is_ok());
+    }
+
+    #[test]
+    fn play_boot_auto_advancer_gating() {
+        use super::should_auto_advance_play_boot;
+        // Normal Play with VESPER_SKIP_INTRO=1 or default loading overlay
+        assert!(should_auto_advance_play_boot(true, true, false, false));
+        assert!(should_auto_advance_play_boot(true, false, false, false));
+        assert!(should_auto_advance_play_boot(false, true, false, false));
+        // Stock boot (both off) leaves prompts manual
+        assert!(!should_auto_advance_play_boot(false, false, false, false));
+        // Benchmark mode owns its own advancer
+        assert!(!should_auto_advance_play_boot(true, false, true, false));
+        // Input record/replay owns pad state
+        assert!(!should_auto_advance_play_boot(true, true, false, true));
     }
 }
 

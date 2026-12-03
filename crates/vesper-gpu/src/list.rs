@@ -352,17 +352,18 @@ fn idle_max() -> usize {
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
     });
-    if let Some(n) = asked {
-        return n.min(IDLE_MOST.0);
-    }
+    let cap = asked.unwrap_or(IDLE_MOST.0).min(IDLE_MOST.0);
+    // Keep at least one full frame of live lists (~256) under normal/pressured
+    // play so `vesper-submit` never destroys and recreates prelude allocators
+    // every frame (+4.5 ms prelude / +1.5 ms deferred churn when capped <= 192).
     if crate::residency::critical_commit() {
-        48
+        cap.min(96)
     } else if crate::residency::pressured() {
-        192
+        cap.min(256)
     } else if crate::residency::limited_host_ram() {
-        256
+        cap.min(320)
     } else {
-        IDLE_MOST.0
+        cap
     }
 }
 
@@ -444,7 +445,7 @@ pub(super) fn return_idle(host: crate::host::HostList) {
     if IDLE.lock().unwrap_or_else(|e| e.into_inner()).0.len() >= max {
         return;
     }
-    host.reset();
+    host.reset_for_idle();
     let bytes = host.scratch_kept();
     let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
     if idle.0.len() < max && idle.1 + bytes <= IDLE_MOST.1 {
@@ -3660,7 +3661,7 @@ pub(crate) fn apply_barrier_summary_with_extras(
                 for b in buf_barriers {
                     if enhanced_on
                         && let Some(shadow) = crate::shadow::peek(b.address, b.size)
-                        && crate::indirect::uav_capable(&shadow.buffer)
+                        && shadow.uav_capable()
                     {
                         list.keep(&shadow.buffer);
                         resolved.push(crate::indirect::enhanced_buffer_barrier(
